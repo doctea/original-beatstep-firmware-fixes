@@ -1,0 +1,196 @@
+# BeatStep (original) 1.2.0.3 patches: technical notes
+
+Two builds, both flashed with Arturia MIDI Control Center like a normal update.
+Roll back by flashing the stock `BeatStep_Firmware_Update_1_2_0_3.led`.
+
+Firmware files are in `../firmware/` (hashes in `../firmware/SHA256SUMS`):
+
+| file | contents |
+|---|---|
+| `BeatStep_1_2_0_3_v1_usbmidi_fix.led` | v1: USB-MIDI receive fix only (same frame layout as stock) |
+| `BeatStep_1_2_0_3_v2_cc16.led` | v2: + channel-16 CC/PC control and bulk dump |
+| `BeatStep_1_2_0_3_v3_cc16_notify.led` | v3: + change notifications, version query (CC 117 → 3) |
+| `BeatStep_1_2_0_3_v4_extsync.led` | v4: + starts up in EXT SYNC (CC 117 → 4) |
+| `BeatStep_1_2_0_3_v5_clock_restart.led` | v5: + clock-aligned pattern restart (CC 117 → 5) |
+
+v1 and v4 have been flashed and run on hardware. Each build is a superset of the
+previous one. Sources for earlier builds are in `../src/history/`.
+
+## 1. USB-MIDI receive fix (v1 and v2)
+
+The USB OUT interrupt unpacks 4-byte USB-MIDI events into a 128-byte FIFO that the
+main-loop parser drains. The original unpacker (`0x0800A640`):
+
+1. discards everything after a SysEx end in the same packet (`[SysEx][F8]` loses the clock);
+2. misaligns after any single-byte event, so `[F8][SysEx]` corrupts the SysEx; the
+   parser then sees no F7 and flushes its whole buffer, clocks included;
+3. drops whole packets containing CIN 0xA/0xC/0xD events;
+4. lets a SysEx split across packets lose either itself or a clock.
+
+The replacement decodes every event, assembles SysEx privately and hands it over
+only when complete, passes realtime bytes straight through, and keeps 16 FIFO bytes
+free for realtime. This is the cause of "the first requested SysEx parameter is
+often missed" in `behaviour_beatstep.h`, and of clock drift when sending SysEx.
+
+## Clock-aligned pattern restart (v5)
+
+Changing step size or pattern length makes the firmware set a "restart pending"
+flag (`0x2000020C`); a main-loop task (`0x08009684`) later does an internal
+Stop, recomputes the pattern timing, resets position and Starts. With external
+clock, the host sends the change just before the phrase's first clock. The
+BeatStep processes that clock first (step 1 starts), then on its next main-loop
+pass the restart task stops it, so the first note is lost.
+
+v5 hooks two places:
+- `0x0800C484` (parser → realtime handler) → `rt_hook`: on `F8`, if a restart
+  is pending, sync mode is external (`0x200001B0`==2), the host has started
+  (`0x200001B8`) and the sequencer runs (`0x2000019C`), then it forwards the
+  clock as the stock handler does, bumps the clock count, does internal Stop,
+  recomputes ticks-per-step/period (as `0x08009684`), sets position 0 and does
+  internal Start. That is the same thing the first clock after a MIDI Start
+  does, minus forwarding a Start to the MIDI out. Otherwise it calls the stock
+  handler.
+- `0x0800B7F2` (main loop → stock restart task) → `restart_task_hook`: under the
+  same conditions it leaves the pending restart for `rt_hook`; otherwise it
+  calls the stock task.
+
+Result: in EXT SYNC while running, every length/step-size restart starts exactly
+on a clock with step 1 sounding, whatever sent the change. Internal sync and the
+stopped state are unchanged.
+
+## EXT SYNC at power-up (v4)
+
+The firmware's last start-up call (`bl 0x0800B458` at `0x0800B7E4`) is redirected
+to `boot_hook`, which makes that call and then does what one press of the Ext
+Sync button does (handler at `0x080028EA`): sync mode `0x200001B0` = 2, which
+stops the internal tempo timer, and the Ext Sync LED goes on. The button still
+toggles back to internal as normal.
+
+## 2. Channel-16 control (v2)
+
+CC and Program Change on **MIDI channel 16** are removed from the normal MIDI stream
+in the USB interrupt and run from the main loop through the same internal routines
+the SysEx handler uses. So they behave exactly like the equivalent SysEx, with no
+thru/transposition side effects and no SysEx parsing. Notes on ch16 and everything
+on other channels are untouched.
+
+| message (ch 16) | action | SysEx equivalent |
+|---|---|---|
+| CC 20–35 = n | step 1–16 note = n | `02 00 52 ss nn` |
+| CC 36–51 = v | step 1–16 on (v>0) / off (v=0) | `02 00 53 ss vv` |
+| CC 52+p = v (p = 0, 2–12) | sequencer param p = v (raw SysEx value) | `02 00 50 pp vv` |
+| CC 117 (any value) | v3: replies CC 117 = patch version (3) | — |
+| CC 118 ≥ 64 / < 64 | v3: change notifications on / off (default off) | — |
+| CC 119 (any value) | bulk dump (below) | — |
+| PC 0–15 | recall memory 1–16 | `05 01`…`05 10` |
+
+Sequencer params as the 1.2.0.3 code handles them:
+
+| p | CC | meaning (range accepted) |
+|---|---|---|
+| 0 | 52 | channel (0–15, or 0x41 = global) |
+| 1 | 53 | ignored by this firmware (no handler) |
+| 2 | 54 | transpose (0x24–0x54, 0x3C = none) |
+| 3 | 55 | scale (0–7) |
+| 4 | 56 | mode / direction (0–3) |
+| 5 | 57 | step size (0–3 = 1/4…1/32) |
+| 6 | 58 | pattern length (1–16) |
+| 7 | 59 | swing (0x32–0x4B) |
+| 8 | 60 | gate (0x32–0x63) |
+| 9 | 61 | legato (0–2) |
+| 10, 11 | 62, 63 | two halves of a packed setting (<0x40) |
+| 12 | 64 | channel-type setting (0–15 or 0x41) |
+
+Out-of-range values are ignored, as with SysEx. The control queue holds 127
+messages between main-loop passes.
+
+### Change notifications (v3)
+
+With CC 118 ≥ 64, the BeatStep reports every sequencer value as a ch16 CC, using
+the same numbers you'd use to set it (CC 20–35 notes, 36–51 on/off as 0/127, 52–64
+params). It sends the full state once when enabled, then only what changes,
+whatever caused the change: pads, knobs, shift functions, preset recall via
+buttons/PC/SysEx, or MCC.
+
+- The device keeps a snapshot and compares on every main-loop pass, so it
+  doesn't need hooks into each UI path.
+- No echo: values the host sets via ch16 aren't reported back. If the firmware
+  rejects or clamps one, the real value *is* reported, so the host stays correct.
+- At most 8 CCs per pass, and only while the 256-byte USB TX ring is below 192
+  bytes, so the BeatStep's own notes/clock output are never crowded out. A
+  16-step preset change arrives within a few passes.
+- The dump also observes the 192-byte limit.
+
+Typical host startup: `CC117` (detect the patch) → `CC118 127` (receive full
+state, then deltas). From then on, just mirror incoming CCs.
+
+### Bulk dump
+
+CC 119 on ch16 makes the BeatStep send three SysEx messages, already in **set**
+format. Send them back unchanged to restore the state:
+
+```
+F0 00 20 6B 7F 42 02 00 50  00 v 02 v 03 v … 0C v        F7   (34 bytes, 12 params)
+F0 00 20 6B 7F 42 02 00 52  00 n 01 n … 0F n             F7   (42 bytes, step notes)
+F0 00 20 6B 7F 42 02 00 53  00 v 01 v … 0F v             F7   (42 bytes, on=7F / off=00)
+```
+
+Each message is queued for USB only when it fits whole in the 256-byte TX ring.
+Otherwise it waits for the next main-loop pass, so a dump is never truncated.
+Replay the `52`/`53` messages to restore a pattern live. Be careful replaying the
+`50` message mid-performance, because some of those params restart the pattern.
+
+## Notes for usb_midi_clocker
+
+- The "sacrificial" Transpose request isn't needed with either build.
+- Preset numbering: the firmware's recall/store code treats memory **0**
+  differently from 1–16 (a separate code path that reads/writes the first settings
+  block). `send_preset_change`/`send_preset_save` currently send 0–15 (`/*1+*/` is
+  commented out). So "pattern 1" hits that special slot and memory 16 is never
+  used. Worth testing with `1+`.
+- SysEx `06` (store) writes flash with USB interrupts and SysTick masked for tens
+  of ms. Keep it out of live use. Set (`02`), recall (`05`) and everything on ch16
+  don't write flash.
+- The USB TX ring is 256 bytes. One-value-per-request polling replies cost 16 bytes
+  each, so keep about 8 requests outstanding at most, or use the ch16 dump.
+
+## Memory map of the patch (v2)
+
+- `0x0800A640` → `b.w unpack2` (old unpacker bypassed)
+- `0x0800B816` → main-loop `bl loop_hook`; `loop_hook` handles the control
+  queue, then any pending dump, then calls the original parser `0x0800BF84`
+- `0x0800B7F2` → `bl restart_task_hook` (v5); `0x0800C484` → `bl rt_hook` (v5);
+  `0x0800B7E4` → `bl boot_hook` (v4)
+- `0x0800CA60–0x0800D1CA` (v5): new code (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
+- RAM `0x20004000–0x2000443B`: patch state, above the firmware's stack top
+  `0x20001DB8`, which is unused on the 20 KB part
+- v2 replaces the stock file's last frame with five frames that use only the
+  stock commands (`09` erase, `0A` buffer write, `0B` program) and the stock
+  maximum frame size (1037 bytes), and keep the trailing `0D`/`0E` commands
+  verbatim.
+
+## Rebuilding / testing
+
+Easiest: `../build.sh stock_1_2_0_3.led out.led`. Manually:
+
+```
+clang --target=thumbv7m-none-eabi -mcpu=cortex-m3 -mthumb -Os -ffreestanding -fno-builtin \
+  -fno-pic -ffunction-sections -fno-unwind-tables -fno-asynchronous-unwind-tables \
+  -mllvm -enable-machine-outliner=never -c src/bs_patch.c -o bs_patch.o
+ld.lld -T src/bs_patch.ld bs_patch.o -o bs_patch.elf
+(cd src && python3 repack2.py /path/to/BeatStep_Firmware_Update_1_2_0_3.led ../bs_patch.elf ../out.led)
+
+# host tests (model of the original code vs the patch)
+clang -O1 -DHOST_TEST -shared -fPIC src/bs_patch.c test/host_shim2.c -o test/libbs.so
+cd test && python3 test2.py && python3 test3.py
+```
+(`test.py`/`fuzz.py` are the v1 original-vs-fixed comparison and need
+`libunpack.so` built from `src/history/v1_unpack.c` + `host_shim.c`.)
+
+## .led format
+
+Frames: `u16be len` + body; body = `6A 04 DA 31` + commands + `00` + `u16le`
+checksum (−Σ body bytes before it). Commands: `09 aaaaaa nnnn` erase,
+`0A oooooo nnnn data` write RAM buffer, `0B aaaaaa nnnn` program buffer to flash
+offset. App at `0x08002000`; image checksum = −Σ(`0x08002000`…`0x0800D7FD`),
+stored LE at `0x0800D7FE`.

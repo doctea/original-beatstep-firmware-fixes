@@ -1,0 +1,24 @@
+ENTRY(loop_hook)
+fw_parser    = 0x0800BF85;
+fw_sysex_set = 0x08004349;
+fw_recall    = 0x08008E51;
+fw_tx        = 0x0800BE2D;
+fw_step_note = 0x08009571;
+fw_step_on   = 0x08009665;
+g50_0  = 0x08009541; g50_2 = 0x080095A5; g50_3 = 0x08009559; g50_4 = 0x0800954D;
+g50_5  = 0x0800958D; g50_6 = 0x08009565; g50_7 = 0x08009599; g50_8 = 0x08009529;
+fw_init_last = 0x0800B459; fw_sync_get = 0x08003129; fw_sync_set = 0x080033D1;
+fw_led_for_button = 0x08006C69; fw_led_set = 0x08006DD9;
+fw_realtime = 0x08002FF9; fw_restart_task = 0x08009685; fw_transport = 0x08002F71;
+fw_rt_forward = 0x0800786D; fw_ticks_per_step = 0x0800B6F1; fw_set_tps = 0x0800343D;
+fw_set_period = 0x08003405; fw_set_pos = 0x08003421;
+g50_9  = 0x08009535; g50_12 = 0x0800951D; g50_ab = 0x080095B1;
+SECTIONS {
+  .tramp 0x0800A640 : { KEEP(*(.tramp)) }
+  .hook2 0x0800B7E4 : { KEEP(*(.hook2)) }
+  .hook4 0x0800B7F2 : { KEEP(*(.hook4)) }
+  .hook  0x0800B816 : { KEEP(*(.hook)) }
+  .hook3 0x0800C484 : { KEEP(*(.hook3)) }
+  .text  0x0800CA60 : { *(.text*) *(.rodata*) }
+  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment) *(.data*) *(.bss*) }
+}
