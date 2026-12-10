@@ -1,3 +1,8 @@
+Thanks to Claude.ai for making this possible.  Send all credit/blame that way!
+
+----
+
+
 # BeatStep (original) firmware patch
 
 Binary patches for Arturia **BeatStep** (original model) firmware **1.2.0.3**.
