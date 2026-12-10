@@ -1,0 +1,6 @@
+*.so
+*.o
+*.elf
+__pycache__/
+*.pyc
+*.led
