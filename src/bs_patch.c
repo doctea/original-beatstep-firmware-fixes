@@ -17,6 +17,8 @@
  *     Channel-16 CC/PC are taken out of the normal MIDI stream in the USB
  *     interrupt, queued, and executed from the main loop through the same
  *     internal routines the SysEx handler uses.
+ *  7. (v7) The EXT SYNC LED is lit after the power-on LED animation instead of
+ *     before it (the animation's final LED wipe was turning it off again).
  *  6. (v6) Notifications also report the playhead (CC 65, step 0-15, while
  *     playing), the loaded memory (CC 66, 1-16), transport (CC 67, 127 playing
  *     / 0 stopped) and sync mode (CC 68, 127 external / 0 internal). Memory
@@ -83,7 +85,7 @@ struct cq { uint32_t magic; uint32_t head; uint32_t tail; uint8_t e[CQ_N][4]; };
 #define N_ITEMS   48
 #define CC_PLAY   65
 #define NO_REPORT 0xFFu
-#define PATCH_VERSION 6
+#define PATCH_VERSION 7
 #define TX_LIMIT  192                /* keep 64 bytes of TX ring for the BeatStep's own output */
 struct ms { uint32_t magic; uint32_t dump_phase; uint32_t notify; uint32_t pending_ver;
             int32_t jump_pending; uint8_t snap[N_ITEMS]; };
@@ -365,10 +367,18 @@ static void do_ctrl(uint8_t st, uint8_t a, uint8_t v, struct ms *ms)
     }
 }
 
+#ifndef HOST_TEST
+void boot_led_service(void);
+#endif
+
 static __attribute__((noinline)) void hook_work(void)
 {
     struct ms *ms = MS;
     volatile struct cq *q = CQ;
+
+#ifndef HOST_TEST
+    boot_led_service();
+#endif
 
     if (ms->magic != MAGIC_MS) {
         ms->dump_phase = 0; ms->notify = 0; ms->pending_ver = 0; ms->jump_pending = -1;
@@ -410,13 +420,31 @@ extern int  fw_led_for_button(uint32_t button);     /* 0x08006C68 */
 extern void fw_led_set(int led, int a, int on);     /* 0x08006DD8 */
 #define EXT_SYNC_BUTTON_ID (*(volatile uint8_t *)0x20000B58u)   /* button table 0x20000B48 + 0x10 */
 
+/* power-on LED animation (task 0x080088F4): SysTick counts ANIM_COUNT down;
+   the task copies it to ANIM_SEEN and, when it reaches 0, blanks all LEDs */
+#define ANIM_COUNT       (*(volatile uint16_t *)0x20000002u)
+#define ANIM_SEEN        (*(volatile uint16_t *)0x2000010Au)
+#define BOOT_LED_PENDING (*(volatile uint32_t *)0x20004480u)
+#define BOOT_LED_MAGIC   0xE5C1ED07u
+
 void boot_hook(void)
 {
     fw_init_last();
-    if (fw_sync_get() == 1) {           /* same as the Ext Sync button handler at 0x080028EA */
+    BOOT_LED_PENDING = 0;
+    if (fw_sync_get() == 1) {           /* same as the Ext Sync button handler at 0x080028EA ... */
         fw_sync_set(2);
-        fw_led_set(fw_led_for_button(EXT_SYNC_BUTTON_ID), 2, 1);
+        BOOT_LED_PENDING = BOOT_LED_MAGIC;  /* ... but its LED waits for the animation to finish */
     }
+}
+
+/* called every main-loop pass; lights the EXT SYNC LED once the animation is over */
+void boot_led_service(void)
+{
+    if (BOOT_LED_PENDING != BOOT_LED_MAGIC) return;
+    if (ANIM_COUNT != 0 || ANIM_SEEN != 0) return;
+    BOOT_LED_PENDING = 0;
+    if (fw_sync_get() == 2)             /* unless the user switched back to internal meanwhile */
+        fw_led_set(fw_led_for_button(EXT_SYNC_BUTTON_ID), 2, 1);
 }
 #endif
 

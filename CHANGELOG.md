@@ -1,5 +1,18 @@
 # Changelog
 
+## v7: EXT SYNC LED survives the power-on animation (2026-12-11)
+- v4–v6 lit the EXT SYNC LED at the end of start-up, but the power-on LED
+  animation runs afterwards from the main loop (task `0x080088F4`, countdown
+  `0x20000002` decremented by SysTick, last-seen copy `0x2000010A`) and blanks
+  all LEDs when it finishes (`0x0800255C(0)`), so the LED went off and stayed off.
+  The sync mode itself was already external.
+- `boot_hook` still switches to external sync at the end of start-up, but only
+  marks the LED as pending; `boot_led_service` (run each main-loop pass from
+  the main-loop hook) lights it once the animation has processed its final step,
+  unless the user switched back to internal meanwhile.
+- CC 117 replies 7.
+- Status: built and PC-tested, not yet tested on hardware.
+
 ## v6: playhead, memory, transport and sync reporting; playhead jump (2026-12-11)
 - Notifications (CC 118 on) now also report, on channel 16:
   CC 65 playhead (step 0–15, while playing), CC 66 loaded memory (1–16),

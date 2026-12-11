@@ -10,7 +10,7 @@ They fix USB-MIDI receive bugs and add a channel-16 control/notification
 protocol for host integration (built for
 [usb_midi_clocker / Nexus6](https://github.com/doctea/usb_midi_clocker)).
 
-**Status:** v1 and v4 flashed and running on hardware. v5 and v6 built and
+**Status:** v1 and v4 flashed and running on hardware. v5–v7 built and
 PC-tested, not yet tested on hardware.
 
 ## What it does
@@ -23,6 +23,7 @@ PC-tested, not yet tested on hardware.
 | v4 | powers up in EXT SYNC mode | 4 |
 | v5 | step size / pattern length changes restart the pattern exactly on the next clock (first note no longer lost) | 5 |
 | v6 | reports playhead, loaded memory, transport and sync mode; host can move the playhead (clock-aligned in EXT SYNC) | 6 |
+| v7 | EXT SYNC LED lit after the power-on LED animation (it was being wiped by it) | 7 |
 
 Each build includes everything before it. SysEx and MIDI Control Center keep
 working as before.
@@ -42,14 +43,14 @@ the bootloader is never touched.
 Needs clang, ld.lld, llvm-objcopy, llvm-readelf (LLVM 15+) and python3. The
 repacker refuses anything that isn't exactly stock 1.2.0.3 and checks that the
 output decodes back to the intended image. The build is deterministic: the
-current source (v6) gives a file with sha256
-`f2d9c3097b19a0ce85640125acbfe68f66c964256aa2677267d3eabf9a8de2e4`.
+current source (v7) gives a file with sha256
+`8609ed7a5ce7f5d4cc4e5874b8ff6b77c6ae2fc6dd3f13d6240fff118b06831c`.
 
 ## Layout
 
 ```
 src/          bs_patch.c (current patch), bs_patch.ld (addresses/hooks),
-              repack.py / repack2.py (.led decoder + repacker), history/ (v1–v5 sources)
+              repack.py / repack2.py (.led decoder + repacker), history/ (v1–v6 sources)
 test/         PC-side tests: models of the original vs patched behaviour
 docs/         BEATSTEP_PATCHED_FIRMWARE.md: protocol + host notes (start here for host work)
               FIRMWARE_NOTES.md: bug analysis, hooks, memory map, .led format

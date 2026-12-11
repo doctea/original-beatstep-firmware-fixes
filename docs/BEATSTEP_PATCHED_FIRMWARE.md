@@ -2,7 +2,7 @@
 
 Background for working on `behaviour_beatstep.h/.cpp` against the patched
 Arturia BeatStep (original model) firmware. The firmware side is finished and
-installed (v4 flashed and working; v5 and v6 built); this note covers what the host can rely on.
+installed (v4 flashed and working; v5–v7 built); this note covers what the host can rely on.
 
 ## What was wrong with stock firmware 1.2.0.3
 
@@ -31,7 +31,8 @@ every patched build (v1–v4), and SysEx still works exactly as before.
 | v3 | + change notifications + version query | 3 |
 | v4 | + powers up in **EXT SYNC** mode (LED on, internal tempo timer off) | 4 |
 | v5 | + clock-aligned pattern restart (fixes lost first note after step size / length change) | 5 |
-| **v6 (latest)** | + playhead / memory / transport / sync reporting, playhead jump | 6 |
+| v6 | + playhead / memory / transport / sync reporting, playhead jump | 6 |
+| **v7 (latest)** | + EXT SYNC LED stays on after the power-on LED animation | 7 |
 
 ## Channel-16 protocol (v3/v4)
 
@@ -47,7 +48,7 @@ side effects. Notes on ch16 and everything on other channels behave as stock.
 | CC 36–51 = v | step 1–16 on (v>0) / off (v=0) | `02 00 53 ss vv` |
 | CC 52+p = v | sequencer param p (raw SysEx value) | `02 00 50 pp vv` |
 | CC 65 = n | (v6) move playhead to step n (0–15, wrapped to pattern length) | — |
-| CC 117 (any) | version query → replies CC 117 = build number (3–6) | — |
+| CC 117 (any) | version query → replies CC 117 = build number (3–7) | — |
 | CC 118 ≥64 / <64 | change notifications on / off | — |
 | CC 119 (any) | bulk SysEx dump (below) | — |
 | PC 0–15 | recall memory 1–16 (v6: also updates the device's "current memory", as a panel recall does) | `05 01`…`05 10` |
@@ -208,7 +209,7 @@ Not done in the host yet:
 ## Firmware internals (only if needed)
 
 App image at `0x08002000`, STM32F103 (64 KB flash, 20 KB RAM). Patch code at
-`0x0800CA60`–`0x0800D35E` (v6); patch RAM `0x20004000`–`0x2000443B` (above the
+`0x0800CA60`–`0x0800D3B6` (v7); patch RAM `0x20004000`–`0x2000443B` (above the
 firmware's stack top `0x20001DB8`). Hooks: `0x0800A640` (USB unpacker →
 `unpack2`), `0x0800B816` (main loop parser call → `loop_hook`, which handles the
 ch16 queue / dump / notifications and then tail-calls the original parser

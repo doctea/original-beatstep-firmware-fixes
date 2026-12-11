@@ -13,8 +13,9 @@ Builds (not distributed in this repo; produce them with `../build.sh`):
 | `BeatStep_1_2_0_3_v4_extsync.led` | v4: + starts up in EXT SYNC (CC 117 → 4) |
 | `BeatStep_1_2_0_3_v5_clock_restart.led` | v5: + clock-aligned pattern restart (CC 117 → 5) |
 | `BeatStep_1_2_0_3_v6.led` | v6: + playhead/memory/transport/sync reports, playhead jump (CC 117 → 6) |
+| `BeatStep_1_2_0_3_v7.led` | v7: + EXT SYNC LED lit after the power-on animation (CC 117 → 7) |
 
-v1 and v4 have been flashed and run on hardware; v5 and v6 are PC-tested only. Each build is a superset of the
+v1 and v4 have been flashed and run on hardware; v5–v7 are PC-tested only. Each build is a superset of the
 previous one. Sources for earlier builds are in `../src/history/`.
 
 ## 1. USB-MIDI receive fix (v1 and v2)
@@ -86,7 +87,18 @@ Result: in EXT SYNC while running, every length/step-size restart starts exactly
 on a clock with step 1 sounding, whatever sent the change. Internal sync and the
 stopped state are unchanged.
 
-## EXT SYNC at power-up (v4)
+## EXT SYNC at power-up (v4, LED fix v7)
+
+v7: the power-on LED animation is a main-loop task (`0x080088F4`). SysTick
+counts `0x20000002` down; the task acts whenever it differs from its last-seen
+copy `0x2000010A`, and when it reaches 0 it blanks every LED
+(`0x0800255C(0)`) and lights LED `0x5A`. Since that runs after `boot_hook`, the
+EXT SYNC LED was wiped. Now `boot_hook` sets the mode and a pending flag
+(`0x20004480`); `boot_led_service`, called from the main-loop hook, lights the LED
+once both the countdown and its last-seen copy are 0, i.e. after the task has
+done its final wipe, and only if the mode is still external.
+
+Original v4 description:
 
 The firmware's last start-up call (`bl 0x0800B458` at `0x0800B7E4`) is redirected
 to `boot_hook`, which makes that call and then does what one press of the Ext
@@ -190,8 +202,8 @@ Replay the `52`/`53` messages to restore a pattern live. Be careful replaying th
 - `0x0800C282` → `bl sysex_recall_hook` (v6)
 - `0x0800B7F2` → `bl restart_task_hook` (v5); `0x0800C484` → `bl rt_hook` (v5);
   `0x0800B7E4` → `bl boot_hook` (v4)
-- `0x0800CA60–0x0800D35E` (v6): new code (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
-- RAM `0x20004000–0x20004443`: patch state, above the firmware's stack top
+- `0x0800CA60–0x0800D3B6` (v7): new code (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
+- RAM `0x20004000–0x20004483`: patch state, above the firmware's stack top
   `0x20001DB8`, which is unused on the 20 KB part
 - v2 replaces the stock file's last frame with five frames that use only the
   stock commands (`09` erase, `0A` buffer write, `0B` program) and the stock
