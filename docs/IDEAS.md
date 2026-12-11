@@ -73,6 +73,9 @@ safe to wiggle from an LFO.
 
 ### Step window: start and end
 
+*Start and rotation are built in v9 (SHIFT+CHAN+knobs 4 and 5, CC 70–72). End
+is still the pattern length.*
+
 - **Start (offset):** play steps *start … start + length − 1*, wrapping round.
   Moving start scrolls a window across the 16 stored steps.
 - **End** = start + length − 1. Setting end changes the length, which restarts
@@ -129,9 +132,8 @@ separate CCs (end then sets the length)?
 
 ## C. What it costs
 
-- The patch area is nearly full: 65 bytes left before the last flash page.
-  That page also holds the checksum, so the repacker needs a small change to
-  put code there too. That gives another ~1 KB, enough for most of A and B.
+- v9 moved into the last flash page (the repacker now writes it whole with the
+  checksum). About 560 bytes are left there.
   Beyond that there's free flash after the BeatStep's settings area, which
   needs a closer look first.
 - RAM is no problem: there's about 12 KB unused.

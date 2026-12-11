@@ -2,7 +2,7 @@
 
 Background for working on `behaviour_beatstep.h/.cpp` against the patched
 Arturia BeatStep (original model) firmware. The firmware side is finished and
-installed (v4 flashed and working; v5–v8 built); this note covers what the host can rely on.
+installed (v4 flashed and working; v5–v9 built); this note covers what the host can rely on.
 
 ## What was wrong with stock firmware 1.2.0.3
 
@@ -33,7 +33,8 @@ every patched build (v1–v4), and SysEx still works exactly as before.
 | v5 | + clock-aligned pattern restart (fixes lost first note after step size / length change) | 5 |
 | v6 | + playhead / memory / transport / sync reporting, playhead jump | 6 |
 | v7 | + EXT SYNC LED stays on after the power-on LED animation | 7 |
-| **v8 (latest)** | + reports the step that actually sounds (CC 69) | 8 |
+| v8 | + reports the step that actually sounds (CC 69) | 8 |
+| **v9 (latest)** | + rotate (knob 4, CC 70/71) and window start (knob 5, CC 72) | 9 |
 
 ## Channel-16 protocol (v3/v4)
 
@@ -49,7 +50,10 @@ side effects. Notes on ch16 and everything on other channels behave as stock.
 | CC 36–51 = v | step 1–16 on (v>0) / off (v=0) | `02 00 53 ss vv` |
 | CC 52+p = v | sequencer param p (raw SysEx value) | `02 00 50 pp vv` |
 | CC 65 = n | (v6) move playhead to step n (0–15, wrapped to pattern length) | — |
-| CC 117 (any) | version query → replies CC 117 = build number (3–8) | — |
+| CC 70 = n | (v9) rotate to n steps from home (0..length−1, wraps); not echoed | — |
+| CC 71 = v | (v9) rotate relative: 1–63 right by v, 65–127 left by 128−v | — |
+| CC 72 = n | (v9) window start step 0–15 | — |
+| CC 117 (any) | version query → replies CC 117 = build number (3–9) | — |
 | CC 118 ≥64 / <64 | change notifications on / off | — |
 | CC 119 (any) | bulk SysEx dump (below) | — |
 | PC 0–15 | recall memory 1–16 (v6: also updates the device's "current memory", as a panel recall does) | `05 01`…`05 10` |
@@ -93,6 +97,8 @@ length / step size / direction restarts the pattern (stock firmware behaviour).
   | CC | value |
   |---|---|
   | 65 | playhead: current step 0–15 (time slot in the pattern; in reverse/random modes this is not the step number that sounds). Only while playing. |
+  | 70 | (v9) rotation from home, 0..length−1 |
+  | 72 | (v9) window start step, 0–15 |
   | 69 | (v8) the step that actually sounds, 0–15, after direction is applied. Sent straight after every CC 65 while playing, even if it's the same step as last time. Not sent until the first step has sounded. |
   | 66 | loaded memory 1–16 (as last recalled/stored via panel, ch16 PC or SysEx `05`/`06`; 1 after power-up) |
   | 67 | transport: 127 playing, 0 stopped |
@@ -113,7 +119,7 @@ length / step size / direction restarts the pattern (stock firmware behaviour).
   Same CC numbers as the table above; step on/off reported as 0/127.
   - Values the host sets via ch16 are **not echoed**, unless the firmware
     rejected or clamped them, in which case the real value is sent.
-  - The full state is 48 CCs (v6), plus CC 69 once a step has sounded (v8).
+  - The full state is 50 CCs (v9; 48 in v6–v8), plus CC 69 once a step has sounded.
   - Rate-limited: ≤8 CCs per firmware main-loop pass, and only while its
     256-byte USB TX ring is below 192 bytes. A memory recall's 32+ changes
     arrive over a few ms.
@@ -128,11 +134,32 @@ length / step size / direction restarts the pattern (stock firmware behaviour).
   ```
   The `02 00 pp` set message accepts many `cc vv` pairs per message (stock too).
 
+### Rotate and window (v9)
+
+On the BeatStep, hold SHIFT+CHAN:
+- **knob 4** rotates the pattern: clockwise right, anti-clockwise left, one step
+  per detent, no end stops;
+- **knob 5** moves the window start, wrapping both ways.
+
+How it behaves:
+- **Rotate** moves the stored steps (note and on/off) round inside the window,
+  wrapping. The playback position doesn't move: the next step simply plays the
+  shifted data. The changed steps are reported (CC 20–51) like any other edit,
+  and the BeatStep's LEDs, editing and memory store all see the rotated pattern.
+- **Home** is rotation 0. It resets on memory recall, length change and window
+  move. A memory stored while rotated has the rotated pattern as its home.
+- **Window:** playback runs from the start step for the pattern length,
+  wrapping past 16. Start 14 with length 4 plays steps 14, 15, 16, 1. Steps
+  outside the window keep their data. It's applied at playback, so changing it
+  never restarts the pattern or loses sync. It isn't stored in memories.
+- **CC 69** (sounding step) includes the window offset. **CC 65** (playhead)
+  doesn't; it's still the time position, 0..length−1.
+
 ### Things not covered (yet)
 
 - Pad/knob mappings (SysEx groups 1–6) are **not** reported or dumped. Playhead,
   memory, transport and sync are reported (v6) but not part of the dump.
-- Don't map BeatStep pads/knobs to ch16 with CC 20–68 or 117–119; the host
+- Don't map BeatStep pads/knobs to ch16 with CC 20–72 or 117–119; the host
   couldn't tell them from state reports.
 
 ## Gotchas still true with patched firmware
@@ -218,7 +245,7 @@ Not done in the host yet:
 ## Firmware internals (only if needed)
 
 App image at `0x08002000`, STM32F103 (64 KB flash, 20 KB RAM). Patch code at
-`0x0800CA60`–`0x0800D3BF` (v8); patch RAM `0x20004000`–`0x2000443B` (above the
+`0x0800CA60`–`0x0800D5C9` (v9); patch RAM `0x20004000`–`0x2000443B` (above the
 firmware's stack top `0x20001DB8`). Hooks: `0x0800A640` (USB unpacker →
 `unpack2`), `0x0800B816` (main loop parser call → `loop_hook`, which handles the
 ch16 queue / dump / notifications and then tail-calls the original parser

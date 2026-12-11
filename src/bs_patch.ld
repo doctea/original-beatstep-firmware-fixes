@@ -13,15 +13,19 @@ fw_realtime = 0x08002FF9; fw_restart_task = 0x08009685; fw_transport = 0x08002F7
 fw_rt_forward = 0x0800786D; fw_ticks_per_step = 0x0800B6F1; fw_set_tps = 0x0800343D;
 fw_set_period = 0x08003405; fw_set_pos = 0x08003421;
 fw_event = 0x0800B47D; fw_panel_recall = 0x0800B531; fw_dir_map = 0x0800B5F9;
+fw_seq_ptr = 0x0800B5DD; fw_led_msg = 0x0800923D; fw_chan_knob = 0x08006B2D;
 g50_9  = 0x08009535; g50_12 = 0x0800951D; g50_ab = 0x080095B1;
 SECTIONS {
+  .hook7 0x08005C98 : { KEEP(*(.hook7)) }
   .tramp 0x0800A640 : { KEEP(*(.tramp)) }
   .hook2 0x0800B7E4 : { KEEP(*(.hook2)) }
   .hook4 0x0800B7F2 : { KEEP(*(.hook4)) }
   .hook  0x0800B816 : { KEEP(*(.hook)) }
+  .hook8 0x0800B546 : { KEEP(*(.hook8)) }
   .hook6 0x0800BC88 : { KEEP(*(.hook6)) }
   .hook5 0x0800C282 : { KEEP(*(.hook5)) }
   .hook3 0x0800C484 : { KEEP(*(.hook3)) }
   .text  0x0800CA60 : { *(.text*) *(.rodata*) }
+  ASSERT(. <= 0x0800D7FE, "patch code overlaps the image checksum")
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment) *(.data*) *(.bss*) }
 }

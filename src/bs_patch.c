@@ -17,6 +17,15 @@
  *     Channel-16 CC/PC are taken out of the normal MIDI stream in the USB
  *     interrupt, queued, and executed from the main loop through the same
  *     internal routines the SysEx handler uses.
+ *  9. (v9) Rotate and window the pattern:
+ *       rotate: SHIFT+CHAN+knob 4 (clockwise = right, wraps forever), CC 70
+ *               absolute (0..length-1 from home, reported), CC 71 relative
+ *               (1-63 right by n, 65-127 left by 128-n). Rotates the stored
+ *               steps inside the window; playback position is untouched.
+ *               Home resets on memory recall, length change, window move.
+ *       window: SHIFT+CHAN+knob 5 (wraps forever), CC 72 absolute (0-15,
+ *               reported): playback runs from the start step for the pattern
+ *               length, wrapping past step 16. Not stored in memories.
  *  8. (v8) Notifications also report the step that actually sounds (CC 69,
  *     0-15), after direction (reverse / alternating / random) is applied. It is
  *     sent after every playhead report, even if it's the same step again.
@@ -71,7 +80,7 @@ extern uint16_t t_txcount; extern uint32_t t_ms[16];
 #define SX_SKIP   0xFFu
 #define MAGIC_SX  0x53583031u
 #define MAGIC_CQ  0x43513031u
-#define MAGIC_MS  0x4D533038u
+#define MAGIC_MS  0x4D533039u
 #define CQ_N      128
 #define CTRL_CH   15                 /* MIDI channel 16 */
 
@@ -83,16 +92,22 @@ struct cq { uint32_t magic; uint32_t head; uint32_t tail; uint8_t e[CQ_N][4]; };
 #define IT_MEM    2                  /* CC 66 memory 1-16 */
 #define IT_RUN    3                  /* CC 67 transport */
 #define IT_SYNC   4                  /* CC 68 sync mode */
-#define IT_P50    5                  /* 12 seq params */
-#define IT_NOTE   17                 /* 16 step notes */
-#define IT_ON     33                 /* 16 step on/off */
-#define N_ITEMS   49
+#define IT_ROT    5                  /* CC 70 rotation from home */
+#define IT_WIN    6                  /* CC 72 window start */
+#define IT_P50    7                  /* 12 seq params */
+#define IT_NOTE   19                 /* 16 step notes */
+#define IT_ON     35                 /* 16 step on/off */
+#define N_ITEMS   51
+#define CC_ROT    70
+#define CC_ROT_REL 71
+#define CC_WIN    72
 #define CC_PLAY   65
 #define NO_REPORT 0xFFu
-#define PATCH_VERSION 8
+#define PATCH_VERSION 9
 #define TX_LIMIT  192                /* keep 64 bytes of TX ring for the BeatStep's own output */
 struct ms { uint32_t magic; uint32_t dump_phase; uint32_t notify; uint32_t pending_ver;
-            int32_t jump_pending; int32_t sound_step; uint8_t snap[N_ITEMS]; };
+            int32_t jump_pending; int32_t sound_step;
+            int32_t rot; int32_t win_start; int32_t last_len; uint8_t snap[N_ITEMS]; };
 
 /* ------------------------------------------------- firmware sequencer state */
 #ifdef HOST_TEST
@@ -143,6 +158,9 @@ extern void     fw_set_pos(uint32_t p);                      /* 0x08003420 */
 extern void     fw_event(uint32_t type, uint32_t arg);       /* 0x0800B47C: 1 step on, 2 gate off */
 extern void     fw_panel_recall(uint32_t mem0, uint32_t flags); /* 0x0800B530: sets current memory */
 extern int32_t  fw_dir_map(int32_t slot);                    /* 0x0800B5F8: time slot -> step played */
+extern uint8_t *fw_seq_ptr(void);                            /* 0x0800B5DC: sequence (steps at +2+2*s) */
+extern void     fw_led_msg(uint32_t what, uint32_t arg);     /* 0x0800923C: (0x0E, 0x7F) redraws step LEDs */
+extern void     fw_chan_knob(uint32_t knob, int32_t dir, uint32_t amount); /* 0x08006B2C: SHIFT+CHAN knobs */
 
 /* ------------------------------------------------------------ RX FIFO */
 static inline __attribute__((always_inline)) int fifo_free(void)
@@ -294,7 +312,48 @@ static void do_jump(unsigned n)
     SEQ_STEP = (int32_t)n - 1;                   /* step task triggers n (after swing delay if odd) */
 }
 
-static const uint8_t state_cc[IT_P50] = { 65, 69, 66, 67, 68 };
+/* ---------------------------------------------------- rotate / window (v9) */
+static int32_t pattern_len(void)
+{
+    int32_t len = g50_6();
+    if (len < 1 || len > 16) return 16;
+    return len;
+}
+
+/* rotate the stored steps inside the window by n (positive = right) */
+static void rotate_window(int32_t n)
+{
+    struct ms *ms = MS;
+    uint8_t tmp[32];
+    uint8_t *steps;
+    int32_t len = pattern_len(), i, win;
+
+    n %= len;
+    if (n < 0) n += len;
+    if (len < 2 || n == 0) return;
+    steps = fw_seq_ptr() + 2;
+    win = ms->win_start & 15;
+    for (i = 0; i < len; i++) {
+        int32_t src = ((win + i) & 15) * 2;
+        tmp[i * 2] = steps[src];
+        tmp[i * 2 + 1] = steps[src + 1];
+    }
+    for (i = 0; i < len; i++) {
+        int32_t dst = ((win + ((i + n) % len)) & 15) * 2;
+        steps[dst] = tmp[i * 2];
+        steps[dst + 1] = tmp[i * 2 + 1];
+    }
+    ms->rot = (ms->rot + n) % len;
+    fw_led_msg(0x0E, 0x7F);
+}
+
+static void set_window_start(int32_t start)
+{
+    MS->win_start = start & 15;
+    MS->rot = 0;                                 /* new home */
+}
+
+static const uint8_t state_cc[IT_P50] = { 65, 69, 66, 67, 68, 70, 72 };
 
 static unsigned item_cc(unsigned i)
 {
@@ -317,6 +376,8 @@ static unsigned item_val(unsigned i)
     case IT_MEM:  return CUR_MEMORY < 16 ? CUR_MEMORY + 1u : NO_REPORT;
     case IT_RUN:  return SEQ_RUNNING ? 0x7F : 0x00;
     case IT_SYNC: return SYNC_MODE == 2 ? 0x7F : 0x00;
+    case IT_ROT:  return (unsigned)MS->rot & 0x7F;
+    case IT_WIN:  return (unsigned)MS->win_start & 0x0F;
     }
     if (i < IT_NOTE) return g50(g50_idx[i - IT_P50]) & 0x7F;
     if (i < IT_ON)   return fw_step_note(i - IT_NOTE) & 0x7F;
@@ -350,6 +411,21 @@ static void do_ctrl(uint8_t st, uint8_t a, uint8_t v, struct ms *ms)
     uint8_t d[2];
     if ((st & 0xF0) == 0xC0) {                    /* program change */
         if (a < 16) fw_panel_recall(a, 3);       /* = recall(a+1,3) + tracks current memory */
+        return;
+    }
+    if (a == CC_ROT) {                            /* absolute rotation from home */
+        rotate_window((int32_t)v - ms->rot);
+        ms->snap[IT_ROT] = (uint8_t)ms->rot;
+        return;
+    }
+    if (a == CC_ROT_REL) {                        /* relative: 1-63 right, 65-127 left */
+        if (v >= 1 && v <= 63)  rotate_window((int32_t)v);
+        if (v >= 65)            rotate_window((int32_t)v - 128);
+        return;
+    }
+    if (a == CC_WIN) {
+        set_window_start(v);
+        ms->snap[IT_WIN] = (uint8_t)(v & 15);
         return;
     }
     if (a == CC_PLAY) {                           /* playhead jump */
@@ -396,10 +472,18 @@ static __attribute__((noinline)) void hook_work(void)
     if (ms->magic != MAGIC_MS) {
         ms->dump_phase = 0; ms->notify = 0; ms->pending_ver = 0; ms->jump_pending = -1;
         ms->sound_step = -1;
+        ms->rot = 0; ms->win_start = 0; ms->last_len = -1;
         ms->magic = MAGIC_MS;
     }
     if (ms->jump_pending >= 0 && !ext_clock_running())
         ms->jump_pending = -1;                   /* host stopped before the clock came */
+    {
+        int32_t len = pattern_len();
+        if (len != ms->last_len) {               /* length changed: new home */
+            ms->last_len = len;
+            ms->rot = 0;
+        }
+    }
 
     if (q->magic == MAGIC_CQ) {
         unsigned guard = CQ_N;
@@ -504,8 +588,10 @@ int32_t dir_map_hook(int32_t slot)
 {
     struct ms *ms = MS;
     int32_t step = fw_dir_map(slot);
-    if (ms->magic == MAGIC_MS)
-        ms->sound_step = step;
+    if (ms->magic != MAGIC_MS) return step;
+    if (step >= 0 && step < 16)
+        step = (step + ms->win_start) & 15;      /* v9 window */
+    ms->sound_step = step;
     return step;
 }
 
@@ -515,6 +601,31 @@ void sysex_recall_hook(uint32_t mem, uint32_t flags)
 {
     if (mem >= 1 && mem <= 16) fw_panel_recall(mem - 1, flags);
     else                       fw_recall(mem, flags);
+    if (MS->magic == MAGIC_MS) MS->rot = 0;
+}
+
+/* replaces the panel recall's call to the recall routine (0x0800B546):
+   a recalled memory is the new rotation home (v9) */
+void recall_hook(uint32_t mem, uint32_t flags)
+{
+    fw_recall(mem, flags);
+    if (MS->magic == MAGIC_MS) MS->rot = 0;
+}
+
+/* replaces the SHIFT+CHAN knob dispatch (0x08005C98): knob 4 rotates,
+   knob 5 moves the window start, others go to the firmware (v9) */
+void chan_knob_hook(uint32_t knob, int32_t dir, uint32_t amount)
+{
+    struct ms *ms = MS;
+    if (ms->magic == MAGIC_MS && knob == 3) {
+        rotate_window(dir > 0 ? 1 : -1);
+        return;
+    }
+    if (ms->magic == MAGIC_MS && knob == 4) {
+        set_window_start(ms->win_start + (dir > 0 ? 1 : -1));
+        return;
+    }
+    fw_chan_knob(knob, dir, amount);
 }
 
 /* replaces the main loop's call to the stock restart task (0x0800B7F2) */
@@ -527,6 +638,14 @@ void restart_task_hook(void)
 
 /* --------------------------------------------------------- hook stubs */
 #ifndef HOST_TEST
+__attribute__((naked, section(".hook7"))) void hook_5c98(void)
+{
+    __asm volatile("bl chan_knob_hook");
+}
+__attribute__((naked, section(".hook8"))) void hook_b546(void)
+{
+    __asm volatile("bl recall_hook");
+}
 __attribute__((naked, section(".hook6"))) void hook_bc88(void)
 {
     __asm volatile("bl dir_map_hook");
