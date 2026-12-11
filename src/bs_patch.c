@@ -17,6 +17,9 @@
  *     Channel-16 CC/PC are taken out of the normal MIDI stream in the USB
  *     interrupt, queued, and executed from the main loop through the same
  *     internal routines the SysEx handler uses.
+ *  8. (v8) Notifications also report the step that actually sounds (CC 69,
+ *     0-15), after direction (reverse / alternating / random) is applied. It is
+ *     sent after every playhead report, even if it's the same step again.
  *  7. (v7) The EXT SYNC LED is lit after the power-on LED animation instead of
  *     before it (the animation's final LED wipe was turning it off again).
  *  6. (v6) Notifications also report the playhead (CC 65, step 0-15, while
@@ -68,27 +71,28 @@ extern uint16_t t_txcount; extern uint32_t t_ms[16];
 #define SX_SKIP   0xFFu
 #define MAGIC_SX  0x53583031u
 #define MAGIC_CQ  0x43513031u
-#define MAGIC_MS  0x4D533036u
+#define MAGIC_MS  0x4D533038u
 #define CQ_N      128
 #define CTRL_CH   15                 /* MIDI channel 16 */
 
 struct sx { uint32_t magic; uint32_t len; uint8_t buf[SX_MAX]; };
 struct cq { uint32_t magic; uint32_t head; uint32_t tail; uint8_t e[CQ_N][4]; };
 /* notification items, in scan order (state first, so it's never starved) */
-#define IT_PLAY   0                  /* CC 65 playhead */
-#define IT_MEM    1                  /* CC 66 memory 1-16 */
-#define IT_RUN    2                  /* CC 67 transport */
-#define IT_SYNC   3                  /* CC 68 sync mode */
-#define IT_P50    4                  /* 12 seq params */
-#define IT_NOTE   16                 /* 16 step notes */
-#define IT_ON     32                 /* 16 step on/off */
-#define N_ITEMS   48
+#define IT_PLAY   0                  /* CC 65 playhead (time position) */
+#define IT_SOUND  1                  /* CC 69 sounding step */
+#define IT_MEM    2                  /* CC 66 memory 1-16 */
+#define IT_RUN    3                  /* CC 67 transport */
+#define IT_SYNC   4                  /* CC 68 sync mode */
+#define IT_P50    5                  /* 12 seq params */
+#define IT_NOTE   17                 /* 16 step notes */
+#define IT_ON     33                 /* 16 step on/off */
+#define N_ITEMS   49
 #define CC_PLAY   65
 #define NO_REPORT 0xFFu
-#define PATCH_VERSION 7
+#define PATCH_VERSION 8
 #define TX_LIMIT  192                /* keep 64 bytes of TX ring for the BeatStep's own output */
 struct ms { uint32_t magic; uint32_t dump_phase; uint32_t notify; uint32_t pending_ver;
-            int32_t jump_pending; uint8_t snap[N_ITEMS]; };
+            int32_t jump_pending; int32_t sound_step; uint8_t snap[N_ITEMS]; };
 
 /* ------------------------------------------------- firmware sequencer state */
 #ifdef HOST_TEST
@@ -138,6 +142,7 @@ extern void     fw_set_period(uint32_t p);                   /* 0x08003404 */
 extern void     fw_set_pos(uint32_t p);                      /* 0x08003420 */
 extern void     fw_event(uint32_t type, uint32_t arg);       /* 0x0800B47C: 1 step on, 2 gate off */
 extern void     fw_panel_recall(uint32_t mem0, uint32_t flags); /* 0x0800B530: sets current memory */
+extern int32_t  fw_dir_map(int32_t slot);                    /* 0x0800B5F8: time slot -> step played */
 
 /* ------------------------------------------------------------ RX FIFO */
 static inline __attribute__((always_inline)) int fifo_free(void)
@@ -289,9 +294,11 @@ static void do_jump(unsigned n)
     SEQ_STEP = (int32_t)n - 1;                   /* step task triggers n (after swing delay if odd) */
 }
 
+static const uint8_t state_cc[IT_P50] = { 65, 69, 66, 67, 68 };
+
 static unsigned item_cc(unsigned i)
 {
-    if (i < IT_P50)  return CC_PLAY + i;
+    if (i < IT_P50)  return state_cc[i];
     if (i < IT_NOTE) return 52 + g50_idx[i - IT_P50];
     if (i < IT_ON)   return 20 + (i - IT_NOTE);
     return 36 + (i - IT_ON);
@@ -301,6 +308,10 @@ static unsigned item_val(unsigned i)
     switch (i) {
     case IT_PLAY: {
         int32_t st = SEQ_STEP;
+        return (SEQ_RUNNING && st >= 0 && st < 16) ? (unsigned)st : NO_REPORT;
+    }
+    case IT_SOUND: {
+        int32_t st = MS->sound_step;
         return (SEQ_RUNNING && st >= 0 && st < 16) ? (unsigned)st : NO_REPORT;
     }
     case IT_MEM:  return CUR_MEMORY < 16 ? CUR_MEMORY + 1u : NO_REPORT;
@@ -328,6 +339,8 @@ static void notify_scan(struct ms *ms)
             if (!send_cc(item_cc(i), v)) return;
             ms->snap[i] = v;
             sent++;
+            if (i == IT_PLAY)                /* re-send the sounding step every step */
+                ms->snap[IT_SOUND] = NO_REPORT;
         }
     }
 }
@@ -382,6 +395,7 @@ static __attribute__((noinline)) void hook_work(void)
 
     if (ms->magic != MAGIC_MS) {
         ms->dump_phase = 0; ms->notify = 0; ms->pending_ver = 0; ms->jump_pending = -1;
+        ms->sound_step = -1;
         ms->magic = MAGIC_MS;
     }
     if (ms->jump_pending >= 0 && !ext_clock_running())
@@ -484,6 +498,17 @@ void rt_hook(uint32_t b)
     fw_realtime(b);
 }
 
+/* replaces the step-on handler's call to the direction lookup (0x0800BC88):
+   remembers which step is about to sound */
+int32_t dir_map_hook(int32_t slot)
+{
+    struct ms *ms = MS;
+    int32_t step = fw_dir_map(slot);
+    if (ms->magic == MAGIC_MS)
+        ms->sound_step = step;
+    return step;
+}
+
 /* replaces the SysEx 05 handler's call to recall (0x0800C282) so it tracks the
    current memory like the panel does */
 void sysex_recall_hook(uint32_t mem, uint32_t flags)
@@ -502,6 +527,10 @@ void restart_task_hook(void)
 
 /* --------------------------------------------------------- hook stubs */
 #ifndef HOST_TEST
+__attribute__((naked, section(".hook6"))) void hook_bc88(void)
+{
+    __asm volatile("bl dir_map_hook");
+}
 __attribute__((naked, section(".hook5"))) void hook_c282(void)
 {
     __asm volatile("bl sysex_recall_hook");

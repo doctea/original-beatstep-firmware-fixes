@@ -1,5 +1,18 @@
 # Changelog
 
+## v8: report the sounding step (2026-12-11)
+- Notifications now also send CC 69: the step that actually sounds, 0–15,
+  after the direction is applied (in reverse, alternating and random it differs
+  from the playhead, CC 65). It's sent right after every playhead report, even
+  when the same step sounds again (random repeats).
+- New hook at `0x0800BC88`: the step-on handler's call to the direction lookup
+  `0x0800B5F8`. It records the result and returns it unchanged.
+- CC 117 replies 8. The full state on enable is still 48 values until the first
+  step has sounded.
+- New `docs/IDEAS.md`: how the sequencer works inside, and ideas for later
+  (phase lock, step window, stride, density, velocity).
+- Status: built and PC-tested, not yet tested on hardware.
+
 ## v7: EXT SYNC LED survives the power-on animation (2026-12-11)
 - v4–v6 lit the EXT SYNC LED at the end of start-up, but the power-on LED
   animation runs afterwards from the main loop (task `0x080088F4`, countdown

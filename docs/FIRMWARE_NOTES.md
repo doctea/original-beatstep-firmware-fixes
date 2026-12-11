@@ -14,8 +14,9 @@ Builds (not distributed in this repo; produce them with `../build.sh`):
 | `BeatStep_1_2_0_3_v5_clock_restart.led` | v5: + clock-aligned pattern restart (CC 117 → 5) |
 | `BeatStep_1_2_0_3_v6.led` | v6: + playhead/memory/transport/sync reports, playhead jump (CC 117 → 6) |
 | `BeatStep_1_2_0_3_v7.led` | v7: + EXT SYNC LED lit after the power-on animation (CC 117 → 7) |
+| `BeatStep_1_2_0_3_v8.led` | v8: + sounding-step report, CC 69 (CC 117 → 8) |
 
-v1 and v4 have been flashed and run on hardware; v5–v7 are PC-tested only. Each build is a superset of the
+v1 and v4 have been flashed and run on hardware; v5–v8 are PC-tested only. Each build is a superset of the
 previous one. Sources for earlier builds are in `../src/history/`.
 
 ## 1. USB-MIDI receive fix (v1 and v2)
@@ -33,6 +34,30 @@ The replacement decodes every event, assembles SysEx privately and hands it over
 only when complete, passes realtime bytes straight through, and keeps 16 FIFO bytes
 free for realtime. This is the cause of "the first requested SysEx parameter is
 often missed" in `behaviour_beatstep.h`, and of clock drift when sending SysEx.
+
+## Sounding step (v8)
+
+The sequencer raises five events through the dispatcher `0x0800B47C`. Their
+handlers are registered at `0x08009620`–`0x08009640` into the table at `0x20001168`:
+
+| event | handler | what |
+|---|---|---|
+| 0 | `0x0800B71C` | pattern wrapped: increments the pass counter `0x20000208` |
+| 1 | `0x0800BC80` | step on (argument = time slot) |
+| 2 | `0x0800B58C` | gate off |
+| 3 | `0x0800BD74` | clock / step LEDs |
+| 4 | from `0x08009660` | (not traced) |
+
+The step-on handler maps the slot to the step played with `0x0800B5F8`
+(direction in `0x2000137C+0x26`): forward = slot, reverse = length−1−slot,
+alternating = reverse when the pass counter is odd, random = the random
+generator (`0x0800B660`, state `0x20000218`–`0x20000224`, never reseeded) modulo
+length. It then plays `note + transpose − 60`, scale-quantised, via
+`0x08007784(note, 64)` (fixed velocity), and raises the step-LED callback.
+
+v8 replaces that call (`0x0800BC88`) with `dir_map_hook`, which calls the original
+and stores the result in the patch's main-loop state (`0x20004414`). The
+notification scan reports it as CC 69 right after CC 65.
 
 ## Playhead, memory, transport, sync (v6)
 
@@ -199,10 +224,12 @@ Replay the `52`/`53` messages to restore a pattern live. Be careful replaying th
 - `0x0800A640` → `b.w unpack2` (old unpacker bypassed)
 - `0x0800B816` → main-loop `bl loop_hook`; `loop_hook` handles the control
   queue, then any pending dump, then calls the original parser `0x0800BF84`
+- `0x0800BC88` → `bl dir_map_hook` (v8)
 - `0x0800C282` → `bl sysex_recall_hook` (v6)
 - `0x0800B7F2` → `bl restart_task_hook` (v5); `0x0800C484` → `bl rt_hook` (v5);
   `0x0800B7E4` → `bl boot_hook` (v4)
-- `0x0800CA60–0x0800D3B6` (v7): new code (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
+- `0x0800CA60–0x0800D3BF` (v8): new code. The last page (`0x0800D400`) also holds
+  the image checksum; using it needs a small repacker change. (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
 - RAM `0x20004000–0x20004483`: patch state, above the firmware's stack top
   `0x20001DB8`, which is unused on the 20 KB part
 - v2 replaces the stock file's last frame with five frames that use only the
@@ -223,7 +250,7 @@ ld.lld -T src/bs_patch.ld bs_patch.o -o bs_patch.elf
 
 # host tests (model of the original code vs the patch)
 clang -O1 -DHOST_TEST -shared -fPIC src/bs_patch.c test/host_shim2.c -o test/libbs.so
-cd test && python3 test2.py && python3 test3.py && python3 test4.py
+cd test && python3 test2.py && python3 test3.py && python3 test4.py && python3 test5.py
 ```
 (`test.py`/`fuzz.py` are the v1 original-vs-fixed comparison and need
 `libunpack.so` built from `src/history/v1_unpack.c` + `host_shim.c`.)
