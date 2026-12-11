@@ -1,5 +1,21 @@
 # Changelog
 
+## v6: playhead, memory, transport and sync reporting; playhead jump (2026-12-11)
+- Notifications (CC 118 on) now also report, on channel 16:
+  CC 65 playhead (step 0–15, while playing), CC 66 loaded memory (1–16),
+  CC 67 transport (127 playing / 0 stopped), CC 68 sync (127 external / 0 internal).
+  These are scanned first, so a memory recall's flood of step changes can't
+  delay them.
+- CC 65 inbound moves the playhead to step n (wrapped to the pattern length).
+  In EXT SYNC while running it lands on the next clock, like a clean start of
+  step n; in internal sync it's immediate; ignored when stopped. The sounding
+  note gets its note-off first; swing on odd steps is respected.
+- Program Change on ch16 and SysEx `05 nn` recall now go through the panel's
+  recall path (`0x0800B530`), so the firmware's current-memory variable
+  (`0x20000148`) is updated as it is for panel recalls.
+- New hook at `0x0800C282` (SysEx recall). CC 117 replies 6.
+- Status: built and PC-tested, not yet tested on hardware.
+
 ## v5: clock-aligned pattern restart (2026-12-10)
 - In EXT SYNC while running, step size / pattern length changes now restart the
   pattern on the next MIDI clock as a clean start at step 1. Previously the

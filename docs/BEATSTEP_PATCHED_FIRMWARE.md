@@ -2,7 +2,7 @@
 
 Background for working on `behaviour_beatstep.h/.cpp` against the patched
 Arturia BeatStep (original model) firmware. The firmware side is finished and
-installed (v4 flashed and working, v5 built); this note covers what the host can rely on.
+installed (v4 flashed and working; v5 and v6 built); this note covers what the host can rely on.
 
 ## What was wrong with stock firmware 1.2.0.3
 
@@ -30,7 +30,8 @@ every patched build (v1–v4), and SysEx still works exactly as before.
 | v2 | + channel-16 control + bulk dump | none |
 | v3 | + change notifications + version query | 3 |
 | v4 | + powers up in **EXT SYNC** mode (LED on, internal tempo timer off) | 4 |
-| **v5 (latest)** | + clock-aligned pattern restart (fixes lost first note after step size / length change) | 5 |
+| v5 | + clock-aligned pattern restart (fixes lost first note after step size / length change) | 5 |
+| **v6 (latest)** | + playhead / memory / transport / sync reporting, playhead jump | 6 |
 
 ## Channel-16 protocol (v3/v4)
 
@@ -45,10 +46,21 @@ side effects. Notes on ch16 and everything on other channels behave as stock.
 | CC 20–35 = n | step 1–16 note | `02 00 52 ss nn` |
 | CC 36–51 = v | step 1–16 on (v>0) / off (v=0) | `02 00 53 ss vv` |
 | CC 52+p = v | sequencer param p (raw SysEx value) | `02 00 50 pp vv` |
-| CC 117 (any) | version query → replies CC 117 = 3 or 4 | — |
+| CC 65 = n | (v6) move playhead to step n (0–15, wrapped to pattern length) | — |
+| CC 117 (any) | version query → replies CC 117 = build number (3–6) | — |
 | CC 118 ≥64 / <64 | change notifications on / off | — |
 | CC 119 (any) | bulk SysEx dump (below) | — |
-| PC 0–15 | recall memory 1–16 | `05 01`…`05 10` |
+| PC 0–15 | recall memory 1–16 (v6: also updates the device's "current memory", as a panel recall does) | `05 01`…`05 10` |
+
+Playhead jump details (v6):
+- In EXT SYNC while running (host has sent Start), the jump lands **on the next
+  clock**: that clock becomes the start of step n, like the first clock after a
+  MIDI Start. Send it just before the clock where step n should begin.
+- In internal sync it happens immediately. When stopped it's ignored.
+- The currently sounding note gets its note-off first. On an odd step with swing
+  > 50%, the step still sounds after its swing delay.
+- If a step-size/length restart is pending on the same clock, the restart
+  happens first, then the jump.
 
 Sequencer params (p → CC), as firmware 1.2.0.3 actually handles them:
 
@@ -73,12 +85,25 @@ length / step size / direction restarts the pattern (stock firmware behaviour).
 ### BeatStep → host
 
 - **CC 117 = version** in reply to a query.
+- **State reports (v6)**, sent with the notifications below and scanned first
+  each pass:
+
+  | CC | value |
+  |---|---|
+  | 65 | playhead: current step 0–15 (time slot in the pattern; in reverse/random modes this is not the step number that sounds). Only while playing. |
+  | 66 | loaded memory 1–16 (as last recalled/stored via panel, ch16 PC or SysEx `05`/`06`; 1 after power-up) |
+  | 67 | transport: 127 playing, 0 stopped |
+  | 68 | sync mode: 127 external, 0 internal |
+
+  The playhead changes every step, so expect one CC per step while playing.
+  Host-originated jumps *are* reported (as the new step), unlike other values.
 - **Change notifications** (after CC 118 ≥64): the device sends the **full state
   once** (44 CCs: params 0, 2–12, 16 notes, 16 on/off), then **only changes**,
   whatever caused them (pads, knobs, shift functions, memory recall, MCC, host).
   Same CC numbers as the table above; step on/off reported as 0/127.
   - Values the host sets via ch16 are **not echoed**, unless the firmware
     rejected or clamped them, in which case the real value is sent.
+  - The full state is 48 CCs (v6; 44 before).
   - Rate-limited: ≤8 CCs per firmware main-loop pass, and only while its
     256-byte USB TX ring is below 192 bytes. A memory recall's 32+ changes
     arrive over a few ms.
@@ -95,9 +120,9 @@ length / step size / direction restarts the pattern (stock firmware behaviour).
 
 ### Things not covered (yet)
 
-- Which memory is loaded, playhead position, pad/knob mappings (SysEx groups
-  1–6) are **not** reported or dumped.
-- Don't map BeatStep pads/knobs to ch16 with CC 20–64 or 117–119; the host
+- Pad/knob mappings (SysEx groups 1–6) are **not** reported or dumped. Playhead,
+  memory, transport and sync are reported (v6) but not part of the dump.
+- Don't map BeatStep pads/knobs to ch16 with CC 20–68 or 117–119; the host
   couldn't tell them from state reports.
 
 ## Gotchas still true with patched firmware
@@ -172,6 +197,8 @@ writes the direction value into `pattern_step_size`. Only matters on the SysEx
 (stock firmware) path.
 
 Not done in the host yet:
+- handling the v6 reports (CC 65–68 currently fall through `handle_ctrl_cc()`
+  and are dropped) and a `set_playhead()` sender;
 - dump capture/replay (incoming dump SysEx reaches the existing `handle_sysex()`
   unparsed);
 - removing the now-unneeded workarounds (sacrificial Transpose request,
@@ -181,11 +208,15 @@ Not done in the host yet:
 ## Firmware internals (only if needed)
 
 App image at `0x08002000`, STM32F103 (64 KB flash, 20 KB RAM). Patch code at
-`0x0800CA60`–`0x0800D1CA` (v5); patch RAM `0x20004000`–`0x2000443B` (above the
+`0x0800CA60`–`0x0800D35E` (v6); patch RAM `0x20004000`–`0x2000443B` (above the
 firmware's stack top `0x20001DB8`). Hooks: `0x0800A640` (USB unpacker →
 `unpack2`), `0x0800B816` (main loop parser call → `loop_hook`, which handles the
 ch16 queue / dump / notifications and then tail-calls the original parser
 `0x0800BF84`), `0x0800B7E4` (end of startup → `boot_hook`, EXT SYNC), `0x0800B7F2` (main loop's
 stock restart task → `restart_task_hook`), `0x0800C484` (parser's realtime
-dispatch → `rt_hook`, clock-aligned restart). Source, linker script, `.led`
+dispatch → `rt_hook`, clock-aligned restart and playhead jump), `0x0800C282`
+(SysEx `05` recall → `sysex_recall_hook`). Sequencer state used by v6:
+`0x200001C8` current step, `0x200001A8` ticks/step, `0x200001AC` gate-off
+position, `0x200001CC` step-task position, `0x20000148` current memory (0-based),
+`0x2000019C` running, `0x200001B0` sync mode. Source, linker script, `.led`
 repacker and host-side tests are in this repo (`src/`, `test/`, `build.sh`).

@@ -3,7 +3,7 @@
 Two builds, both flashed with Arturia MIDI Control Center like a normal update.
 Roll back by flashing the stock `BeatStep_Firmware_Update_1_2_0_3.led`.
 
-Firmware files are in `../firmware/` (hashes in `../firmware/SHA256SUMS`):
+Builds (not distributed in this repo; produce them with `../build.sh`):
 
 | file | contents |
 |---|---|
@@ -12,8 +12,9 @@ Firmware files are in `../firmware/` (hashes in `../firmware/SHA256SUMS`):
 | `BeatStep_1_2_0_3_v3_cc16_notify.led` | v3: + change notifications, version query (CC 117 → 3) |
 | `BeatStep_1_2_0_3_v4_extsync.led` | v4: + starts up in EXT SYNC (CC 117 → 4) |
 | `BeatStep_1_2_0_3_v5_clock_restart.led` | v5: + clock-aligned pattern restart (CC 117 → 5) |
+| `BeatStep_1_2_0_3_v6.led` | v6: + playhead/memory/transport/sync reports, playhead jump (CC 117 → 6) |
 
-v1 and v4 have been flashed and run on hardware. Each build is a superset of the
+v1 and v4 have been flashed and run on hardware; v5 and v6 are PC-tested only. Each build is a superset of the
 previous one. Sources for earlier builds are in `../src/history/`.
 
 ## 1. USB-MIDI receive fix (v1 and v2)
@@ -31,6 +32,33 @@ The replacement decodes every event, assembles SysEx privately and hands it over
 only when complete, passes realtime bytes straight through, and keeps 16 FIFO bytes
 free for realtime. This is the cause of "the first requested SysEx parameter is
 often missed" in `behaviour_beatstep.h`, and of clock drift when sending SysEx.
+
+## Playhead, memory, transport, sync (v6)
+
+The sequencer's main-loop task (`0x0800323C`) reads the position (TIM1, cached at
+`0x200001A0`), keeps the previous/current position at `0x200001D0`/`0x200001CC`
+(to detect pattern wrap), divides by ticks-per-step (`0x200001A8`) with a swing
+adjustment for odd steps (swing `0x200001B4`), and when the result differs from
+`0x200001C8` stores it and raises event 1 (step on) through the dispatcher
+`0x0800B47C`. The gate-off position is `0x200001AC` (`0x7FFFFFFF` = none), and
+reaching it raises event 2 (gate off).
+
+- **Reports**: `notify_scan` items 0–3 read `0x200001C8` (only while `0x2000019C`
+  is set), `0x20000148`+1, `0x2000019C`, `0x200001B0`.
+- **Current memory**: the firmware tracks it only for panel recall/store
+  (`0x0800B530`/`0x0800B554` write `0x20000148` and set the display flag
+  `0x2000014B`, then call recall/store with memory+1). The stock SysEx `05`
+  handler and v2–v5's ch16 PC called recall (`0x08008E50`) directly, so the
+  variable wasn't updated. v6 routes both through `0x0800B530`; memory 0 (the
+  global block) and anything >16 still go straight to `0x08008E50`.
+- **Jump** (`do_jump`): if a note is sounding (gate-off ≠ none), clear it and raise
+  event 2 for the current step; set the position to n×ticks-per-step
+  (`0x08003420`); set `0x200001CC` to the same value so the step task doesn't see
+  a wrap; set `0x200001C8` = n−1 so the step task triggers n on its next pass. For
+  an odd n with swing the adjusted index is still n−1 until the swing delay
+  passes, so the step sounds at its swung time. In EXT SYNC while running the
+  jump is stored and applied by `rt_hook` on the next `F8` instead of the stock
+  25-tick advance (the clock is still forwarded and counted).
 
 ## Clock-aligned pattern restart (v5)
 
@@ -159,10 +187,11 @@ Replay the `52`/`53` messages to restore a pattern live. Be careful replaying th
 - `0x0800A640` → `b.w unpack2` (old unpacker bypassed)
 - `0x0800B816` → main-loop `bl loop_hook`; `loop_hook` handles the control
   queue, then any pending dump, then calls the original parser `0x0800BF84`
+- `0x0800C282` → `bl sysex_recall_hook` (v6)
 - `0x0800B7F2` → `bl restart_task_hook` (v5); `0x0800C484` → `bl rt_hook` (v5);
   `0x0800B7E4` → `bl boot_hook` (v4)
-- `0x0800CA60–0x0800D1CA` (v5): new code (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
-- RAM `0x20004000–0x2000443B`: patch state, above the firmware's stack top
+- `0x0800CA60–0x0800D35E` (v6): new code (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
+- RAM `0x20004000–0x20004443`: patch state, above the firmware's stack top
   `0x20001DB8`, which is unused on the 20 KB part
 - v2 replaces the stock file's last frame with five frames that use only the
   stock commands (`09` erase, `0A` buffer write, `0B` program) and the stock
@@ -182,7 +211,7 @@ ld.lld -T src/bs_patch.ld bs_patch.o -o bs_patch.elf
 
 # host tests (model of the original code vs the patch)
 clang -O1 -DHOST_TEST -shared -fPIC src/bs_patch.c test/host_shim2.c -o test/libbs.so
-cd test && python3 test2.py && python3 test3.py
+cd test && python3 test2.py && python3 test3.py && python3 test4.py
 ```
 (`test.py`/`fuzz.py` are the v1 original-vs-fixed comparison and need
 `libunpack.so` built from `src/history/v1_unpack.c` + `host_shim.c`.)

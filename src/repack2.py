@@ -6,7 +6,7 @@ src, elf, out = sys.argv[1:4]
 raw=bytes.fromhex(open(src).read().strip()); fr=frames(raw)
 assert serialize(fr)==raw
 img=image_of(fr); new=bytearray(img)
-for sec in ('.tramp','.hook2','.hook4','.hook','.hook3','.text'):
+for sec in ('.tramp','.hook2','.hook4','.hook','.hook5','.hook3','.text'):
     subprocess.check_call(['llvm-objcopy','-O','binary','--only-section='+sec,elf,'/tmp/sec.bin'])
     d=open('/tmp/sec.bin','rb').read()
     addr=int(subprocess.check_output(['llvm-readelf','-S',elf]).decode().split(sec+' ')[1].split()[1],16)

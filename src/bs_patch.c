@@ -6,6 +6,9 @@
  *       CC 20-35  step 1-16 note          (= SysEx 02 00 52 ss vv)
  *       CC 36-51  step 1-16 on/off        (= SysEx 02 00 53 ss vv, 0 = off)
  *       CC 52-64  sequencer param 0-12    (= SysEx 02 00 50 pp vv, raw value)
+ *       CC 65     playhead: jump to step n (0-15). In EXT SYNC while running it
+ *                 happens on the next clock, otherwise immediately; ignored
+ *                 when stopped. Also reported (see below).
  *       CC 117    version query -> replies CC 117 = PATCH_VERSION
  *       CC 118    change notifications: >=64 on (sends full state, then
  *                 deltas), <64 off
@@ -14,6 +17,11 @@
  *     Channel-16 CC/PC are taken out of the normal MIDI stream in the USB
  *     interrupt, queued, and executed from the main loop through the same
  *     internal routines the SysEx handler uses.
+ *  6. (v6) Notifications also report the playhead (CC 65, step 0-15, while
+ *     playing), the loaded memory (CC 66, 1-16), transport (CC 67, 127 playing
+ *     / 0 stopped) and sync mode (CC 68, 127 external / 0 internal). Memory
+ *     recall by ch16 PC and SysEx 05 now updates the firmware's "current
+ *     memory" like a panel recall does.
  *  5. (v5) In EXT SYNC while running, a pattern restart caused by a step-size
  *     or pattern-length change happens exactly on the next MIDI clock, as a
  *     clean start at step 1 (stock firmware restarted one main-loop pass after
@@ -58,17 +66,55 @@ extern uint16_t t_txcount; extern uint32_t t_ms[16];
 #define SX_SKIP   0xFFu
 #define MAGIC_SX  0x53583031u
 #define MAGIC_CQ  0x43513031u
-#define MAGIC_MS  0x4D533033u
+#define MAGIC_MS  0x4D533036u
 #define CQ_N      128
 #define CTRL_CH   15                 /* MIDI channel 16 */
 
 struct sx { uint32_t magic; uint32_t len; uint8_t buf[SX_MAX]; };
 struct cq { uint32_t magic; uint32_t head; uint32_t tail; uint8_t e[CQ_N][4]; };
-#define N_ITEMS   44                 /* 12 seq params + 16 notes + 16 on/off */
-#define PATCH_VERSION 5
+/* notification items, in scan order (state first, so it's never starved) */
+#define IT_PLAY   0                  /* CC 65 playhead */
+#define IT_MEM    1                  /* CC 66 memory 1-16 */
+#define IT_RUN    2                  /* CC 67 transport */
+#define IT_SYNC   3                  /* CC 68 sync mode */
+#define IT_P50    4                  /* 12 seq params */
+#define IT_NOTE   16                 /* 16 step notes */
+#define IT_ON     32                 /* 16 step on/off */
+#define N_ITEMS   48
+#define CC_PLAY   65
+#define NO_REPORT 0xFFu
+#define PATCH_VERSION 6
 #define TX_LIMIT  192                /* keep 64 bytes of TX ring for the BeatStep's own output */
 struct ms { uint32_t magic; uint32_t dump_phase; uint32_t notify; uint32_t pending_ver;
-            uint8_t snap[N_ITEMS]; };
+            int32_t jump_pending; uint8_t snap[N_ITEMS]; };
+
+/* ------------------------------------------------- firmware sequencer state */
+#ifdef HOST_TEST
+extern int8_t  t_sync; extern int32_t t_rt_running, t_rt_count, t_seq_running, t_restart_pending,
+               t_step, t_tps, t_curpos, t_gateoff; extern uint8_t t_mem;
+#define SYNC_MODE        (*(volatile int8_t  *)&t_sync)
+#define RT_RUNNING       (*(volatile int32_t *)&t_rt_running)
+#define RT_COUNT         (*(volatile int32_t *)&t_rt_count)
+#define SEQ_RUNNING      (*(volatile int32_t *)&t_seq_running)
+#define RESTART_PENDING  (*(volatile int32_t *)&t_restart_pending)
+#define SEQ_STEP         (*(volatile int32_t *)&t_step)
+#define SEQ_TPS          (*(volatile int32_t *)&t_tps)
+#define SEQ_CURPOS       (*(volatile int32_t *)&t_curpos)
+#define SEQ_GATEOFF      (*(volatile int32_t *)&t_gateoff)
+#define CUR_MEMORY       (*(volatile uint8_t *)&t_mem)
+#else
+#define SYNC_MODE        (*(volatile int8_t  *)0x200001B0u)   /* 1 internal, 2 external */
+#define RT_RUNNING       (*(volatile int32_t *)0x200001B8u)   /* host sent Start */
+#define RT_COUNT         (*(volatile int32_t *)0x200001BCu)   /* clocks since Start (-1 after FA) */
+#define SEQ_RUNNING      (*(volatile int32_t *)0x2000019Cu)
+#define RESTART_PENDING  (*(volatile int32_t *)0x2000020Cu)   /* set by step size / length setters */
+#define SEQ_STEP         (*(volatile int32_t *)0x200001C8u)   /* current step (time slot) */
+#define SEQ_TPS          (*(volatile int32_t *)0x200001A8u)   /* ticks per step */
+#define SEQ_CURPOS       (*(volatile int32_t *)0x200001CCu)   /* position seen by the step task */
+#define SEQ_GATEOFF      (*(volatile int32_t *)0x200001ACu)   /* gate-off position, 0x7FFFFFFF = none */
+#define CUR_MEMORY       (*(volatile uint8_t *)0x20000148u)   /* 0-based, set by panel recall/store */
+#endif
+#define GATE_NONE        0x7FFFFFFF
 
 /* -------------------------------------------------------- firmware calls */
 extern void     fw_parser(void);                               /* 0x0800BF84 */
@@ -80,6 +126,16 @@ extern int      fw_step_on(uint32_t step);                     /* 0x08009664 */
 extern int      g50_0(void), g50_2(void), g50_3(void), g50_4(void), g50_5(void),
                 g50_6(void), g50_7(void), g50_8(void), g50_9(void), g50_12(void);
 extern uint32_t g50_ab(void);                                  /* idx10 = byte1, idx11 = byte0 */
+extern void     fw_realtime(uint32_t b);                     /* 0x08002FF8 */
+extern void     fw_restart_task(void);                       /* 0x08009684 */
+extern void     fw_transport(uint32_t b);                    /* 0x08002F70: internal FA/FB/FC */
+extern void     fw_rt_forward(uint32_t b, uint32_t ports);   /* 0x0800786C */
+extern uint32_t fw_ticks_per_step(uint32_t step_size);       /* 0x0800B6F0 */
+extern void     fw_set_tps(uint32_t t);                      /* 0x0800343C */
+extern void     fw_set_period(uint32_t p);                   /* 0x08003404 */
+extern void     fw_set_pos(uint32_t p);                      /* 0x08003420 */
+extern void     fw_event(uint32_t type, uint32_t arg);       /* 0x0800B47C: 1 step on, 2 gate off */
+extern void     fw_panel_recall(uint32_t mem0, uint32_t flags); /* 0x0800B530: sets current memory */
 
 /* ------------------------------------------------------------ RX FIFO */
 static inline __attribute__((always_inline)) int fifo_free(void)
@@ -213,16 +269,45 @@ static int dump_part(unsigned phase)
     return send_sysex(m, o);
 }
 
-/* item i: 0-11 seq params (g50_idx order), 12-27 step notes, 28-43 step on/off */
+static int ext_clock_running(void);
+
+/* move the playhead to step n, as if the sequencer had just reached it */
+static void do_jump(unsigned n)
+{
+    int32_t len = g50_6(), pos;
+    if (len < 1 || len > 16) return;
+    n %= (unsigned)len;
+    if (SEQ_GATEOFF != GATE_NONE) {              /* end the sounding note first */
+        SEQ_GATEOFF = GATE_NONE;
+        fw_event(2, (uint32_t)SEQ_STEP);
+    }
+    pos = (int32_t)n * SEQ_TPS;
+    fw_set_pos((uint32_t)pos);
+    SEQ_CURPOS = pos;                            /* no false 'pattern wrapped' */
+    SEQ_STEP = (int32_t)n - 1;                   /* step task triggers n (after swing delay if odd) */
+}
+
 static unsigned item_cc(unsigned i)
 {
-    return i < 12 ? 52 + g50_idx[i] : i < 28 ? 20 + (i - 12) : 36 + (i - 28);
+    if (i < IT_P50)  return CC_PLAY + i;
+    if (i < IT_NOTE) return 52 + g50_idx[i - IT_P50];
+    if (i < IT_ON)   return 20 + (i - IT_NOTE);
+    return 36 + (i - IT_ON);
 }
 static unsigned item_val(unsigned i)
 {
-    if (i < 12)  return g50(g50_idx[i]) & 0x7F;
-    if (i < 28)  return fw_step_note(i - 12) & 0x7F;
-    return (fw_step_on(i - 28) & 0xFF) ? 0x7F : 0x00;
+    switch (i) {
+    case IT_PLAY: {
+        int32_t st = SEQ_STEP;
+        return (SEQ_RUNNING && st >= 0 && st < 16) ? (unsigned)st : NO_REPORT;
+    }
+    case IT_MEM:  return CUR_MEMORY < 16 ? CUR_MEMORY + 1u : NO_REPORT;
+    case IT_RUN:  return SEQ_RUNNING ? 0x7F : 0x00;
+    case IT_SYNC: return SYNC_MODE == 2 ? 0x7F : 0x00;
+    }
+    if (i < IT_NOTE) return g50(g50_idx[i - IT_P50]) & 0x7F;
+    if (i < IT_ON)   return fw_step_note(i - IT_NOTE) & 0x7F;
+    return (fw_step_on(i - IT_ON) & 0xFF) ? 0x7F : 0x00;
 }
 static int send_cc(unsigned cc, unsigned v)
 {
@@ -237,7 +322,7 @@ static void notify_scan(struct ms *ms)
     unsigned i, sent = 0;
     for (i = 0; i < N_ITEMS && sent < 8; i++) {
         unsigned v = item_val(i);
-        if (v != ms->snap[i]) {
+        if (v != NO_REPORT && v != ms->snap[i]) {
             if (!send_cc(item_cc(i), v)) return;
             ms->snap[i] = v;
             sent++;
@@ -249,20 +334,26 @@ static void do_ctrl(uint8_t st, uint8_t a, uint8_t v, struct ms *ms)
 {
     uint8_t d[2];
     if ((st & 0xF0) == 0xC0) {                    /* program change */
-        if (a < 16) fw_recall(a + 1, 3);
+        if (a < 16) fw_panel_recall(a, 3);       /* = recall(a+1,3) + tracks current memory */
+        return;
+    }
+    if (a == CC_PLAY) {                           /* playhead jump */
+        if (!SEQ_RUNNING) return;
+        if (ext_clock_running()) ms->jump_pending = v;     /* applied on the next clock */
+        else                     do_jump(v);
         return;
     }
     if (a >= 20 && a <= 35) {
         d[0] = a - 20; d[1] = v; fw_sysex_set(0x52, d, 2);
-        ms->snap[12 + d[0]] = v;
+        ms->snap[IT_NOTE + d[0]] = v;
     } else if (a >= 36 && a <= 51) {
         d[0] = a - 36; d[1] = v; fw_sysex_set(0x53, d, 2);
-        ms->snap[28 + d[0]] = v ? 0x7F : 0;
+        ms->snap[IT_ON + d[0]] = v ? 0x7F : 0;
     } else if (a >= 52 && a <= 64) {
         unsigned j;
         if (a == 53) return;
         d[0] = a - 52; d[1] = v; fw_sysex_set(0x50, d, 2);
-        for (j = 0; j < 12; j++) if (g50_idx[j] == d[0]) ms->snap[j] = v;
+        for (j = 0; j < 12; j++) if (g50_idx[j] == d[0]) ms->snap[IT_P50 + j] = v;
     } else if (a == 117) {
         ms->pending_ver = 1;
     } else if (a == 118) {
@@ -280,8 +371,11 @@ static __attribute__((noinline)) void hook_work(void)
     volatile struct cq *q = CQ;
 
     if (ms->magic != MAGIC_MS) {
-        ms->dump_phase = 0; ms->notify = 0; ms->pending_ver = 0; ms->magic = MAGIC_MS;
+        ms->dump_phase = 0; ms->notify = 0; ms->pending_ver = 0; ms->jump_pending = -1;
+        ms->magic = MAGIC_MS;
     }
+    if (ms->jump_pending >= 0 && !ext_clock_running())
+        ms->jump_pending = -1;                   /* host stopped before the clock came */
 
     if (q->magic == MAGIC_CQ) {
         unsigned guard = CQ_N;
@@ -327,21 +421,6 @@ void boot_hook(void)
 #endif
 
 /* ------------------------------------- clock-aligned pattern restart (v5) */
-#ifndef HOST_TEST
-#define SYNC_MODE        (*(volatile int8_t  *)0x200001B0u)   /* 1 internal, 2 external */
-#define RT_RUNNING       (*(volatile int32_t *)0x200001B8u)   /* host sent Start */
-#define RT_COUNT         (*(volatile int32_t *)0x200001BCu)   /* clocks since Start (-1 after FA) */
-#define SEQ_RUNNING      (*(volatile int32_t *)0x2000019Cu)
-#define RESTART_PENDING  (*(volatile int32_t *)0x2000020Cu)   /* set by step size / length setters */
-extern void     fw_realtime(uint32_t b);                     /* 0x08002FF8 */
-extern void     fw_restart_task(void);                       /* 0x08009684 */
-extern void     fw_transport(uint32_t b);                    /* 0x08002F70: internal FA/FB/FC */
-extern void     fw_rt_forward(uint32_t b, uint32_t ports);   /* 0x0800786C */
-extern uint32_t fw_ticks_per_step(uint32_t step_size);       /* 0x0800B6F0 */
-extern void     fw_set_tps(uint32_t t);                      /* 0x0800343C */
-extern void     fw_set_period(uint32_t p);                   /* 0x08003404 */
-extern void     fw_set_pos(uint32_t p);                      /* 0x08003420 */
-
 static int ext_clock_running(void)
 {
     return SYNC_MODE == 2 && RT_RUNNING && SEQ_RUNNING;
@@ -350,22 +429,39 @@ static int ext_clock_running(void)
 /* replaces the parser's call to the realtime handler (0x0800C484) */
 void rt_hook(uint32_t b)
 {
-    if (b == 0xF8 && RESTART_PENDING && ext_clock_running()) {
-        uint32_t t;
-        RESTART_PENDING = 0;
+    struct ms *ms = MS;
+    int jump = (ms->magic == MAGIC_MS) ? ms->jump_pending : -1;
+
+    if (b == 0xF8 && (RESTART_PENDING || jump >= 0) && ext_clock_running()) {
         fw_rt_forward(0xF8, 2);              /* as the realtime handler does in ext sync */
         RT_COUNT = RT_COUNT + 1;
-        /* the stock restart (0x08009684) minus its immediate start ... */
-        fw_transport(0xFC);
-        t = fw_ticks_per_step((uint32_t)g50_5());
-        fw_set_tps(t);
-        fw_set_period((uint32_t)g50_6() * t);
-        fw_set_pos(0);
-        /* ... then started on this clock, like the first clock after a MIDI Start */
-        fw_transport(0xFA);
+        if (RESTART_PENDING) {
+            uint32_t t;
+            RESTART_PENDING = 0;
+            /* the stock restart (0x08009684) minus its immediate start ... */
+            fw_transport(0xFC);
+            t = fw_ticks_per_step((uint32_t)g50_5());
+            fw_set_tps(t);
+            fw_set_period((uint32_t)g50_6() * t);
+            fw_set_pos(0);
+            /* ... then started on this clock, like the first clock after a MIDI Start */
+            fw_transport(0xFA);
+        }
+        if (jump >= 0) {                     /* playhead jump lands on this clock */
+            ms->jump_pending = -1;
+            do_jump((unsigned)jump);
+        }
         return;
     }
     fw_realtime(b);
+}
+
+/* replaces the SysEx 05 handler's call to recall (0x0800C282) so it tracks the
+   current memory like the panel does */
+void sysex_recall_hook(uint32_t mem, uint32_t flags)
+{
+    if (mem >= 1 && mem <= 16) fw_panel_recall(mem - 1, flags);
+    else                       fw_recall(mem, flags);
 }
 
 /* replaces the main loop's call to the stock restart task (0x0800B7F2) */
@@ -375,10 +471,13 @@ void restart_task_hook(void)
         return;                              /* leave it for rt_hook on the next clock */
     fw_restart_task();
 }
-#endif
 
 /* --------------------------------------------------------- hook stubs */
 #ifndef HOST_TEST
+__attribute__((naked, section(".hook5"))) void hook_c282(void)
+{
+    __asm volatile("bl sysex_recall_hook");
+}
 __attribute__((naked, section(".hook3"))) void hook_c484(void)
 {
     __asm volatile("bl rt_hook");
