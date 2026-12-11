@@ -15,8 +15,9 @@ Builds (not distributed in this repo; produce them with `../build.sh`):
 | `BeatStep_1_2_0_3_v6.led` | v6: + playhead/memory/transport/sync reports, playhead jump (CC 117 → 6) |
 | `BeatStep_1_2_0_3_v7.led` | v7: + EXT SYNC LED lit after the power-on animation (CC 117 → 7) |
 | `BeatStep_1_2_0_3_v8.led` | v8: + sounding-step report, CC 69 (CC 117 → 8) |
+| `BeatStep_1_2_0_3_v9.led` | v9: + rotate (knob 4, CC 70/71) and window start (knob 5, CC 72) (CC 117 → 9) |
 
-v1 and v4 have been flashed and run on hardware; v5–v8 are PC-tested only. Each build is a superset of the
+v1 and v4 have been flashed and run on hardware; v5–v9 are PC-tested only. Each build is a superset of the
 previous one. Sources for earlier builds are in `../src/history/`.
 
 ## 1. USB-MIDI receive fix (v1 and v2)
@@ -34,6 +35,26 @@ The replacement decodes every event, assembles SysEx privately and hands it over
 only when complete, passes realtime bytes straight through, and keeps 16 FIFO bytes
 free for realtime. This is the cause of "the first requested SysEx parameter is
 often missed" in `behaviour_beatstep.h`, and of clock drift when sending SysEx.
+
+## Rotate and window (v9)
+
+- **SHIFT+CHAN knobs:** the knob event handler calls `0x08006B2C(knob 0–15,
+  direction ±1, amount)` at `0x08005C98`. Knob 0 = gate (0x32–0x63), 1 = swing
+  (0x32–0x4B), 2 = legato (0–2), the rest did nothing. `chan_knob_hook` takes
+  knobs 3 and 4 and passes everything else on unchanged.
+- **Step data:** `0x0800B5DC` returns the sequence (`0x2000137C`, or
+  `0x200013A8` while `0x20000214` is set); step *s* is note at +2+2s, on/off
+  at +3+2s. `rotate_window(n)` copies the window's *length* steps (from the start
+  step, wrapping at 16) and writes them back shifted by *n*, then redraws the step
+  LEDs with `0x0800923C(0x0E, 0x7F)` (what the SysEx multi-step set does).
+- **Window:** `dir_map_hook` adds the start step (mod 16) to the stock direction
+  lookup's result, so playback, the step-LED callback and CC 69 all use the
+  windowed step.
+- **Home:** rotation is counted in the patch state (`0x20004418`) and reset by
+  `recall_hook` (replaces the panel recall's call `0x0800B546`; ch16 PC and SysEx
+  `05` go through the panel recall), by `sysex_recall_hook` for memory 0, by a
+  length change seen in the main-loop hook, and by a window move. The window
+  start is at `0x2000441C`.
 
 ## Sounding step (v8)
 
@@ -224,12 +245,15 @@ Replay the `52`/`53` messages to restore a pattern live. Be careful replaying th
 - `0x0800A640` → `b.w unpack2` (old unpacker bypassed)
 - `0x0800B816` → main-loop `bl loop_hook`; `loop_hook` handles the control
   queue, then any pending dump, then calls the original parser `0x0800BF84`
+- `0x08005C98` → `bl chan_knob_hook` (v9); `0x0800B546` → `bl recall_hook` (v9)
 - `0x0800BC88` → `bl dir_map_hook` (v8)
 - `0x0800C282` → `bl sysex_recall_hook` (v6)
 - `0x0800B7F2` → `bl restart_task_hook` (v5); `0x0800C484` → `bl rt_hook` (v5);
   `0x0800B7E4` → `bl boot_hook` (v4)
-- `0x0800CA60–0x0800D3BF` (v8): new code. The last page (`0x0800D400`) also holds
-  the image checksum; using it needs a small repacker change. (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
+- `0x0800CA60–0x0800D5C9` (v9): new code, now reaching into the last page
+  (`0x0800D400`), which also holds the image checksum. The repacker writes that
+  page whole; the linker script asserts the code stays below `0x0800D7FE`. About
+  560 bytes are left. (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
 - RAM `0x20004000–0x20004483`: patch state, above the firmware's stack top
   `0x20001DB8`, which is unused on the 20 KB part
 - v2 replaces the stock file's last frame with five frames that use only the
@@ -250,7 +274,7 @@ ld.lld -T src/bs_patch.ld bs_patch.o -o bs_patch.elf
 
 # host tests (model of the original code vs the patch)
 clang -O1 -DHOST_TEST -shared -fPIC src/bs_patch.c test/host_shim2.c -o test/libbs.so
-cd test && python3 test2.py && python3 test3.py && python3 test4.py && python3 test5.py
+cd test && python3 test2.py && python3 test3.py && python3 test4.py && python3 test5.py && python3 test6.py
 ```
 (`test.py`/`fuzz.py` are the v1 original-vs-fixed comparison and need
 `libunpack.so` built from `src/history/v1_unpack.c` + `host_shim.c`.)

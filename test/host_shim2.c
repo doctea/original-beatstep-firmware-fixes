@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include <string.h>
-uint8_t t_fifo[128]; int t_w, t_r; uint32_t t_sx[34], t_cq[131], t_ms[20]; uint16_t t_txcount;
+uint8_t t_fifo[128]; int t_w, t_r; uint32_t t_sx[34], t_cq[131], t_ms[24]; uint16_t t_txcount;
 uint8_t txlog[4096]; int txn;
 int calls[64][4]; int ncalls;
 uint8_t steps_note[16], steps_on[16];
@@ -14,7 +14,7 @@ int p50[13]={1,0,0x3c,3,2,2,16,0x32,0x50,0,1,2,0x41};
 int g50_0(void){return p50[0];} int g50_2(void){return p50[2];} int g50_3(void){return p50[3];} int g50_4(void){return p50[4];}
 int g50_5(void){return p50[5];} int g50_6(void){return p50[6];} int g50_7(void){return p50[7];} int g50_8(void){return p50[8];}
 int g50_9(void){return p50[9];} int g50_12(void){return p50[12];} uint32_t g50_ab(void){return (p50[10]<<8)|p50[11];}
-void reset(void){ t_w=t_r=0; for(int i=0;i<34;i++)t_sx[i]=0xA5A5A5A5; for(int i=0;i<131;i++)t_cq[i]=0x5A5A5A5A; for(int i=0;i<20;i++)t_ms[i]=0x12345678; txn=0; t_txcount=0; ncalls=0; }
+void reset(void){ t_w=t_r=0; for(int i=0;i<34;i++)t_sx[i]=0xA5A5A5A5; for(int i=0;i<131;i++)t_cq[i]=0x5A5A5A5A; for(int i=0;i<24;i++)t_ms[i]=0x12345678; txn=0; t_txcount=0; ncalls=0; }
 int drain(uint8_t*o){int n=0; while(t_r!=t_w){o[n++]=t_fifo[t_r];t_r=(t_r+1)&127;} return n;}
 
 /* v5/v6 firmware state + calls */
@@ -34,3 +34,7 @@ void fw_event(uint32_t t,uint32_t a){ L(17,t,a); }
 void fw_panel_recall(uint32_t m0,uint32_t f){ t_mem=m0; calls[ncalls][0]=3;calls[ncalls][1]=m0+1;calls[ncalls][2]=f;calls[ncalls][3]=0;ncalls++; }
 int32_t t_dirmode=0, t_len=16;
 int32_t fw_dir_map(int32_t slot){ if(t_dirmode==1) return t_len-1-slot; return slot; }
+uint8_t t_seq[2+32+16];
+uint8_t *fw_seq_ptr(void){ return t_seq; }
+int n_ledmsg=0; void fw_led_msg(uint32_t w,uint32_t a){ if(w==0x0E && a==0x7F) n_ledmsg++; }
+int n_chanknob=0, last_chanknob=-1; void fw_chan_knob(uint32_t k,int32_t d,uint32_t a){ n_chanknob++; last_chanknob=k; }
