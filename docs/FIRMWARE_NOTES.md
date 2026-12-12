@@ -15,8 +15,11 @@ Builds (not distributed in this repo; produce them with `../build.sh`):
 | `BeatStep_1_2_0_3_v6.led` | v6: + playhead/memory/transport/sync reports, playhead jump (CC 117 → 6) |
 | `BeatStep_1_2_0_3_v7.led` | v7: + EXT SYNC LED lit after the power-on animation (CC 117 → 7) |
 | `BeatStep_1_2_0_3_v8.led` | v8: + sounding-step report, CC 69 (CC 117 → 8) |
+| `BeatStep_1_2_0_3_v9.led` | v9: + rotate (knob 4, CC 70/71) and window start (knob 5, CC 72) (CC 117 → 9) |
+| `BeatStep_1_2_0_3_v10.led` | v10: + phase-locked, quantised step size / length changes (knobs 6/7, CC 73–76) (CC 117 → 10) |
+| `BeatStep_1_2_0_3_v11.led` | v11: + no power-on animation, code in reclaimed dead firmware code, bar sync after Start fixed (CC 117 → 11) |
 
-v1 and v4 have been flashed and run on hardware; v5–v8 are PC-tested only. Each build is a superset of the
+v1 and v4 have been flashed and run on hardware; v5–v11 are PC-tested only. Each build is a superset of the
 previous one. Sources for earlier builds are in `../src/history/`.
 
 ## 1. USB-MIDI receive fix (v1 and v2)
@@ -34,6 +37,55 @@ The replacement decodes every event, assembles SysEx privately and hands it over
 only when complete, passes realtime bytes straight through, and keeps 16 FIFO bytes
 free for realtime. This is the cause of "the first requested SysEx parameter is
 often missed" in `behaviour_beatstep.h`, and of clock drift when sending SysEx.
+
+## Phase-locked changes (v10)
+
+- **Clock path in EXT SYNC:** the realtime handler `0x08002FF8` counts clocks
+  since Start in `0x200001BC` (−1 after `FA`; the first clock sets 0 and starts
+  the sequencer through `0x08002F70(0xFA)`, which zeroes TIM1). Every later clock
+  calls `0x080030B0`, which fires 25 TIM2 update events. TIM1 counts them as the
+  sequencer position (`0x40012C24`), wrapping at its ARR = period − 1
+  (`0x08003404` sets period `0x200001A4` and ARR). Ticks per step
+  (`0x0800B6F0`): 600, 300, 150, 75 for 1/4 … 1/32, so every step boundary falls
+  on a clock (24, 12, 6, 3 clocks).
+- **Step task** `0x0800323C` reads TIM1, fires a step-on (event 1) whenever
+  position ÷ ticks-per-step differs from `0x200001C8`, and a wrap (event 0)
+  when the position goes backwards. So setting position *n* × tps and the
+  current step to *n* − 1 triggers step *n* on the next pass, as the v6 jump
+  does.
+- **Pending change:** the step size and length setters set `0x2000020C`.
+  `restart_task_hook` leaves it for `rt_hook` while clocked externally. On each
+  clock `rt_hook` checks the timing (`change_due`): "end of step" and "end of
+  pattern" look at TIM1 + 25 against the current tps / period; beat, bar and
+  phrases at clocks since phrase zero. Once that boundary is seen it's latched
+  (`armed`); phase lock then also waits for the new rate's step boundary.
+  `apply_change` forwards and counts the clock itself, sets tps and period, and
+  either does the v5 restart or a v6-style jump to the computed step.
+- **Phrase zero** (`bar_ref`) is reset to 0 by `FA` and set to the next clock's
+  count by CC 75.
+- **Direction lookup with a queued shorter length:** the firmware's reverse is
+  `len − 1 − slot` with the *new* length (`0x2000137C`), while the slot still
+  counts the old period. `dir_map_hook` wraps the slot to the new length first.
+
+## Rotate and window (v9)
+
+- **SHIFT+CHAN knobs:** the knob event handler calls `0x08006B2C(knob 0–15,
+  direction ±1, amount)` at `0x08005C98`. Knob 0 = gate (0x32–0x63), 1 = swing
+  (0x32–0x4B), 2 = legato (0–2), the rest did nothing. `chan_knob_hook` takes
+  knobs 3 and 4 and passes everything else on unchanged.
+- **Step data:** `0x0800B5DC` returns the sequence (`0x2000137C`, or
+  `0x200013A8` while `0x20000214` is set); step *s* is note at +2+2s, on/off
+  at +3+2s. `rotate_window(n)` copies the window's *length* steps (from the start
+  step, wrapping at 16) and writes them back shifted by *n*, then redraws the step
+  LEDs with `0x0800923C(0x0E, 0x7F)` (what the SysEx multi-step set does).
+- **Window:** `dir_map_hook` adds the start step (mod 16) to the stock direction
+  lookup's result, so playback, the step-LED callback and CC 69 all use the
+  windowed step.
+- **Home:** rotation is counted in the patch state (`0x20004418`) and reset by
+  `recall_hook` (replaces the panel recall's call `0x0800B546`; ch16 PC and SysEx
+  `05` go through the panel recall), by `sysex_recall_hook` for memory 0, by a
+  length change seen in the main-loop hook, and by a window move. The window
+  start is at `0x2000441C`.
 
 ## Sounding step (v8)
 
@@ -112,7 +164,18 @@ Result: in EXT SYNC while running, every length/step-size restart starts exactly
 on a clock with step 1 sounding, whatever sent the change. Internal sync and the
 stopped state are unchanged.
 
-## EXT SYNC at power-up (v4, LED fix v7)
+## EXT SYNC at power-up (v4, LED fix v7, no animation v11)
+
+v11: the animation is skipped. It only drew LEDs, but while its countdown
+(`0x20000002`, decremented every 10th SysTick, starting about 2.7 s worth) was
+non-zero, these main-loop tasks returned straight away: `0x080068D4`,
+`0x08006A08`, `0x08007920`, `0x080085BC`, `0x08009260` (panel scan and LED
+updates), and partly `0x08002D54` / `0x08002E44`. USB, the MIDI parser and the
+sequencer were never gated. `boot_hook` sets the countdown to 0, and the main
+loop's call to the animation (`0x0800B7F6`) now calls `boot_led_service`,
+which on its first pass does the animation's ending (`0x0800255C(0)`, then
+LED of button `0x5A` with `(0, 1)`) and lights EXT SYNC. The animation's code is
+then dead and reused (see Patch area).
 
 v7: the power-on LED animation is a main-loop task (`0x080088F4`). SysTick
 counts `0x20000002` down; the task acts whenever it differs from its last-seen
@@ -224,12 +287,28 @@ Replay the `52`/`53` messages to restore a pattern live. Be careful replaying th
 - `0x0800A640` → `b.w unpack2` (old unpacker bypassed)
 - `0x0800B816` → main-loop `bl loop_hook`; `loop_hook` handles the control
   queue, then any pending dump, then calls the original parser `0x0800BF84`
+- `0x08005C98` → `bl chan_knob_hook` (v9); `0x0800B546` → `bl recall_hook` (v9)
 - `0x0800BC88` → `bl dir_map_hook` (v8)
 - `0x0800C282` → `bl sysex_recall_hook` (v6)
 - `0x0800B7F2` → `bl restart_task_hook` (v5); `0x0800C484` → `bl rt_hook` (v5);
-  `0x0800B7E4` → `bl boot_hook` (v4)
-- `0x0800CA60–0x0800D3BF` (v8): new code. The last page (`0x0800D400`) also holds
-  the image checksum; using it needs a small repacker change. (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
+  `0x0800B7E4` → `bl boot_hook` (v4); `0x0800B7F6` → `bl boot_led_service` (v11,
+  was the animation task)
+- `0x0800CA60–0x0800D4FF` (v11): main patch code. It may reach into the last
+  page (`0x0800D400`), which also holds the image checksum; the repacker then
+  writes that page whole, and the linker script asserts the code stays below
+  `0x0800D7FE`.
+- Reused dead firmware code (v11), each checked by the linker script and the
+  repacker:
+  - `0x080088F4–0x08008ABF` (460 bytes, was the power-on animation task):
+    `rotate_window`, `chan_knob_hook`, `do_jump` (436 bytes);
+  - `0x0800A644–0x0800A7BF` (380 bytes, the stock USB unpacker behind the
+    `unpack2` trampoline; its only callers, `0x08005100` and `0x08005136`, call
+    `0x0800A640`): `boot_hook`, `boot_led_service`, `g50`, `dir_map_hook`
+    (342 bytes).
+  - Nothing else branches into or points at either range.
+- Free: about 766 bytes in the main area plus 62 in the reused ones. Compiling
+  with `-Oz` instead of `-Os` would save about 180 more (all patch code would
+  be regenerated, so it would need retesting). (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
 - RAM `0x20004000–0x20004483`: patch state, above the firmware's stack top
   `0x20001DB8`, which is unused on the 20 KB part
 - v2 replaces the stock file's last frame with five frames that use only the
@@ -250,7 +329,7 @@ ld.lld -T src/bs_patch.ld bs_patch.o -o bs_patch.elf
 
 # host tests (model of the original code vs the patch)
 clang -O1 -DHOST_TEST -shared -fPIC src/bs_patch.c test/host_shim2.c -o test/libbs.so
-cd test && python3 test2.py && python3 test3.py && python3 test4.py && python3 test5.py
+cd test && python3 test2.py && python3 test3.py && python3 test4.py && python3 test5.py && python3 test6.py
 ```
 (`test.py`/`fuzz.py` are the v1 original-vs-fixed comparison and need
 `libunpack.so` built from `src/history/v1_unpack.c` + `host_shim.c`.)
