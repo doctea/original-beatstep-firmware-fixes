@@ -80,7 +80,7 @@ extern uint16_t t_txcount; extern uint32_t t_ms[16];
 #define SX_SKIP   0xFFu
 #define MAGIC_SX  0x53583031u
 #define MAGIC_CQ  0x43513031u
-#define MAGIC_MS  0x4D533039u
+#define MAGIC_MS  0x4D533130u
 #define CQ_N      128
 #define CTRL_CH   15                 /* MIDI channel 16 */
 
@@ -94,25 +94,44 @@ struct cq { uint32_t magic; uint32_t head; uint32_t tail; uint8_t e[CQ_N][4]; };
 #define IT_SYNC   4                  /* CC 68 sync mode */
 #define IT_ROT    5                  /* CC 70 rotation from home */
 #define IT_WIN    6                  /* CC 72 window start */
-#define IT_P50    7                  /* 12 seq params */
-#define IT_NOTE   19                 /* 16 step notes */
-#define IT_ON     35                 /* 16 step on/off */
-#define N_ITEMS   51
+#define IT_MODE   7                  /* CC 73 change mode */
+#define IT_QUANT  8                  /* CC 74 change quantise */
+#define IT_PEND   9                  /* CC 76 change pending */
+#define IT_P50    10                 /* 12 seq params */
+#define IT_NOTE   22                 /* 16 step notes */
+#define IT_ON     38                 /* 16 step on/off */
+#define N_ITEMS   54
 #define CC_ROT    70
 #define CC_ROT_REL 71
 #define CC_WIN    72
+#define CC_MODE   73
+#define CC_QUANT  74
+#define CC_BAR    75
+/* how a step size / length change is applied (v10) */
+#define MODE_RESTART 0               /* step 1 starts on the change (stock, v5) */
+#define MODE_PHASE   1               /* where it would be had it always run this way */
+#define MODE_KEEP    2               /* the next step starts on the change, at the new rate */
+#define MODE_MAX     2
+/* when it is applied: at the end of the step, on a beat, bar, pattern end, 4 bars, 8 bars */
+#define Q_STEP    0
+#define Q_PATTERN 3
+#define Q_MAX     5
 #define CC_PLAY   65
 #define NO_REPORT 0xFFu
-#define PATCH_VERSION 9
+#define PATCH_VERSION 10
 #define TX_LIMIT  192                /* keep 64 bytes of TX ring for the BeatStep's own output */
 struct ms { uint32_t magic; uint32_t dump_phase; uint32_t notify; uint32_t pending_ver;
             int32_t jump_pending; int32_t sound_step;
-            int32_t rot; int32_t win_start; int32_t last_len; uint8_t snap[N_ITEMS]; };
+            int32_t rot; int32_t win_start; int32_t last_len;
+            int32_t bar_ref;                 /* clock count of phrase zero (v10) */
+            uint8_t mode, quant, armed, resync;
+            uint8_t snap[N_ITEMS]; };
 
 /* ------------------------------------------------- firmware sequencer state */
 #ifdef HOST_TEST
 extern int8_t  t_sync; extern int32_t t_rt_running, t_rt_count, t_seq_running, t_restart_pending,
-               t_step, t_tps, t_curpos, t_gateoff; extern uint8_t t_mem;
+               t_step, t_tps, t_curpos, t_gateoff, t_period; extern uint8_t t_mem;
+extern uint16_t t_tim1cnt;
 #define SYNC_MODE        (*(volatile int8_t  *)&t_sync)
 #define RT_RUNNING       (*(volatile int32_t *)&t_rt_running)
 #define RT_COUNT         (*(volatile int32_t *)&t_rt_count)
@@ -123,6 +142,8 @@ extern int8_t  t_sync; extern int32_t t_rt_running, t_rt_count, t_seq_running, t
 #define SEQ_CURPOS       (*(volatile int32_t *)&t_curpos)
 #define SEQ_GATEOFF      (*(volatile int32_t *)&t_gateoff)
 #define CUR_MEMORY       (*(volatile uint8_t *)&t_mem)
+#define SEQ_PERIOD       (*(volatile int32_t *)&t_period)
+#define TIM1_CNT         (*(volatile uint16_t *)&t_tim1cnt)
 #else
 #define SYNC_MODE        (*(volatile int8_t  *)0x200001B0u)   /* 1 internal, 2 external */
 #define RT_RUNNING       (*(volatile int32_t *)0x200001B8u)   /* host sent Start */
@@ -134,6 +155,8 @@ extern int8_t  t_sync; extern int32_t t_rt_running, t_rt_count, t_seq_running, t
 #define SEQ_CURPOS       (*(volatile int32_t *)0x200001CCu)   /* position seen by the step task */
 #define SEQ_GATEOFF      (*(volatile int32_t *)0x200001ACu)   /* gate-off position, 0x7FFFFFFF = none */
 #define CUR_MEMORY       (*(volatile uint8_t *)0x20000148u)   /* 0-based, set by panel recall/store */
+#define SEQ_PERIOD       (*(volatile int32_t *)0x200001A4u)   /* length * ticks per step */
+#define TIM1_CNT         (*(volatile uint16_t *)0x40012C24u)  /* sequencer position */
 #endif
 #define GATE_NONE        0x7FFFFFFF
 
@@ -353,7 +376,7 @@ static void set_window_start(int32_t start)
     MS->rot = 0;                                 /* new home */
 }
 
-static const uint8_t state_cc[IT_P50] = { 65, 69, 66, 67, 68, 70, 72 };
+static const uint8_t state_cc[IT_P50] = { 65, 69, 66, 67, 68, 70, 72, 73, 74, 76 };
 
 static unsigned item_cc(unsigned i)
 {
@@ -378,6 +401,9 @@ static unsigned item_val(unsigned i)
     case IT_SYNC: return SYNC_MODE == 2 ? 0x7F : 0x00;
     case IT_ROT:  return (unsigned)MS->rot & 0x7F;
     case IT_WIN:  return (unsigned)MS->win_start & 0x0F;
+    case IT_MODE: return MS->mode;
+    case IT_QUANT: return MS->quant;
+    case IT_PEND: return (RESTART_PENDING && ext_clock_running()) ? 0x7F : 0x00;
     }
     if (i < IT_NOTE) return g50(g50_idx[i - IT_P50]) & 0x7F;
     if (i < IT_ON)   return fw_step_note(i - IT_NOTE) & 0x7F;
@@ -428,6 +454,23 @@ static void do_ctrl(uint8_t st, uint8_t a, uint8_t v, struct ms *ms)
         ms->snap[IT_WIN] = (uint8_t)(v & 15);
         return;
     }
+    if (a == CC_MODE) {
+        if (v <= MODE_MAX) ms->mode = v;
+        ms->snap[IT_MODE] = ms->mode;
+        return;
+    }
+    if (a == CC_QUANT) {
+        if (v <= Q_MAX) ms->quant = v;
+        ms->armed = 0;
+        ms->snap[IT_QUANT] = ms->quant;
+        return;
+    }
+    if (a == CC_BAR) {                            /* the next clock is the first beat of a bar */
+        ms->bar_ref = RT_COUNT + 1;
+        ms->armed = 0;
+        if (ms->mode == MODE_PHASE) ms->resync = 1;
+        return;
+    }
     if (a == CC_PLAY) {                           /* playhead jump */
         if (!SEQ_RUNNING) return;
         if (ext_clock_running()) ms->jump_pending = v;     /* applied on the next clock */
@@ -473,8 +516,11 @@ static __attribute__((noinline)) void hook_work(void)
         ms->dump_phase = 0; ms->notify = 0; ms->pending_ver = 0; ms->jump_pending = -1;
         ms->sound_step = -1;
         ms->rot = 0; ms->win_start = 0; ms->last_len = -1;
+        ms->bar_ref = 0; ms->mode = MODE_PHASE; ms->quant = Q_STEP; ms->armed = 0; ms->resync = 0;
         ms->magic = MAGIC_MS;
     }
+    if (!RESTART_PENDING && !ms->resync)
+        ms->armed = 0;                           /* nothing queued: start counting afresh */
     if (ms->jump_pending >= 0 && !ext_clock_running())
         ms->jump_pending = -1;                   /* host stopped before the clock came */
     {
@@ -552,32 +598,96 @@ static int ext_clock_running(void)
     return SYNC_MODE == 2 && RT_RUNNING && SEQ_RUNNING;
 }
 
+/* ------------------------- phase-locked, quantised setting changes (v10) */
+static const uint16_t quant_clocks[Q_MAX + 1] = { 0, 24, 96, 0, 384, 768 };
+
+/* clocks from phrase zero (Start, or the last bar sync) to the clock now arriving */
+static int32_t phase_clock(struct ms *ms)
+{
+    int32_t pc = RT_COUNT + 1 - ms->bar_ref;
+    if (pc < 0) pc = 0;
+    return pc;
+}
+
+/* is the clock now arriving the one to apply a queued change on? */
+static int change_due(struct ms *ms, int32_t pc, int32_t cps)
+{
+    if (ms->resync) return 1;
+    if (!ms->armed) {
+        int32_t next = (int32_t)TIM1_CNT + 25;          /* position after this clock */
+        unsigned q = ms->quant;
+        if (q == Q_STEP)         ms->armed = next % SEQ_TPS == 0;
+        else if (q == Q_PATTERN) ms->armed = next % SEQ_PERIOD == 0;
+        else                     ms->armed = pc % quant_clocks[q] == 0;
+    }
+    if (!ms->armed) return 0;
+    return ms->mode != MODE_PHASE || pc % cps == 0;    /* phase lock: on the new rate's grid */
+}
+
+static void take_clock(void)
+{
+    fw_rt_forward(0xF8, 2);              /* as the realtime handler does in ext sync */
+    RT_COUNT = RT_COUNT + 1;
+}
+
+static void apply_change(struct ms *ms, int32_t pc, int32_t t)
+{
+    int32_t len = g50_6(), n;
+    RESTART_PENDING = 0;
+    ms->resync = 0;
+    ms->armed = 0;
+    take_clock();
+    if (ms->mode == MODE_RESTART) {
+        /* the stock restart (0x08009684) minus its immediate start ... */
+        fw_transport(0xFC);
+        fw_set_tps((uint32_t)t);
+        fw_set_period((uint32_t)len * (uint32_t)t);
+        fw_set_pos(0);
+        /* ... then started on this clock, like the first clock after a MIDI Start */
+        fw_transport(0xFA);
+        return;
+    }
+    n = SEQ_STEP + 1;                    /* keep step: the next step starts now */
+    if (ms->mode == MODE_PHASE) n = pc / (t / 25);
+    if (n < 0) n = 0;
+    fw_set_tps((uint32_t)t);
+    fw_set_period((uint32_t)len * (uint32_t)t);
+    do_jump((unsigned)n);
+}
+
 /* replaces the parser's call to the realtime handler (0x0800C484) */
 void rt_hook(uint32_t b)
 {
     struct ms *ms = MS;
-    int jump = (ms->magic == MAGIC_MS) ? ms->jump_pending : -1;
+    int32_t jump;
 
-    if (b == 0xF8 && (RESTART_PENDING || jump >= 0) && ext_clock_running()) {
-        fw_rt_forward(0xF8, 2);              /* as the realtime handler does in ext sync */
-        RT_COUNT = RT_COUNT + 1;
-        if (RESTART_PENDING) {
-            uint32_t t;
-            RESTART_PENDING = 0;
-            /* the stock restart (0x08009684) minus its immediate start ... */
-            fw_transport(0xFC);
-            t = fw_ticks_per_step((uint32_t)g50_5());
-            fw_set_tps(t);
-            fw_set_period((uint32_t)g50_6() * t);
-            fw_set_pos(0);
-            /* ... then started on this clock, like the first clock after a MIDI Start */
-            fw_transport(0xFA);
+    if (ms->magic != MAGIC_MS) {
+        fw_realtime(b);
+        return;
+    }
+    if (b == 0xFA) {                     /* Start: its first clock is phrase zero */
+        ms->bar_ref = 0;
+        ms->armed = 0;
+        ms->resync = 0;
+    }
+    jump = ms->jump_pending;
+    if (b == 0xF8 && ext_clock_running()) {
+        int applied = 0;
+        if (RESTART_PENDING || ms->resync) {
+            int32_t pc = phase_clock(ms);
+            int32_t t = (int32_t)fw_ticks_per_step((uint32_t)g50_5());
+            if (change_due(ms, pc, t / 25)) {
+                apply_change(ms, pc, t);
+                applied = 1;
+            }
         }
         if (jump >= 0) {                     /* playhead jump lands on this clock */
+            if (!applied) take_clock();
             ms->jump_pending = -1;
             do_jump((unsigned)jump);
+            return;
         }
-        return;
+        if (applied) return;
     }
     fw_realtime(b);
 }
@@ -587,7 +697,11 @@ void rt_hook(uint32_t b)
 int32_t dir_map_hook(int32_t slot)
 {
     struct ms *ms = MS;
-    int32_t step = fw_dir_map(slot);
+    int32_t len = pattern_len(), step;
+    /* a queued length change (v10) keeps the old length's timing until it applies:
+       play the new length's steps over it, so reverse never goes below step 1 */
+    if (slot >= len) slot %= len;
+    step = fw_dir_map(slot);
     if (ms->magic != MAGIC_MS) return step;
     if (step >= 0 && step < 16)
         step = (step + ms->win_start) & 15;      /* v9 window */
@@ -613,7 +727,8 @@ void recall_hook(uint32_t mem, uint32_t flags)
 }
 
 /* replaces the SHIFT+CHAN knob dispatch (0x08005C98): knob 4 rotates,
-   knob 5 moves the window start, others go to the firmware (v9) */
+   knob 5 moves the window start (v9), knob 6 sets the change mode and knob 7
+   when a change applies (v10); others go to the firmware */
 void chan_knob_hook(uint32_t knob, int32_t dir, uint32_t amount)
 {
     struct ms *ms = MS;
@@ -623,6 +738,14 @@ void chan_knob_hook(uint32_t knob, int32_t dir, uint32_t amount)
     }
     if (ms->magic == MAGIC_MS && knob == 4) {
         set_window_start(ms->win_start + (dir > 0 ? 1 : -1));
+        return;
+    }
+    if (ms->magic == MAGIC_MS && (knob == 5 || knob == 6)) {   /* v10: change mode, quantise */
+        uint8_t *p = knob == 5 ? &ms->mode : &ms->quant;
+        int32_t v = (int32_t)*p + (dir > 0 ? 1 : -1);
+        int32_t max = knob == 5 ? MODE_MAX : Q_MAX;
+        if (v >= 0 && v <= max) *p = (uint8_t)v;           /* stops at the ends */
+        ms->armed = 0;
         return;
     }
     fw_chan_knob(knob, dir, amount);

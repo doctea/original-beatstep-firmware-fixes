@@ -16,8 +16,9 @@ Builds (not distributed in this repo; produce them with `../build.sh`):
 | `BeatStep_1_2_0_3_v7.led` | v7: + EXT SYNC LED lit after the power-on animation (CC 117 → 7) |
 | `BeatStep_1_2_0_3_v8.led` | v8: + sounding-step report, CC 69 (CC 117 → 8) |
 | `BeatStep_1_2_0_3_v9.led` | v9: + rotate (knob 4, CC 70/71) and window start (knob 5, CC 72) (CC 117 → 9) |
+| `BeatStep_1_2_0_3_v10.led` | v10: + phase-locked, quantised step size / length changes (knobs 6/7, CC 73–76) (CC 117 → 10) |
 
-v1 and v4 have been flashed and run on hardware; v5–v9 are PC-tested only. Each build is a superset of the
+v1 and v4 have been flashed and run on hardware; v5–v10 are PC-tested only. Each build is a superset of the
 previous one. Sources for earlier builds are in `../src/history/`.
 
 ## 1. USB-MIDI receive fix (v1 and v2)
@@ -35,6 +36,35 @@ The replacement decodes every event, assembles SysEx privately and hands it over
 only when complete, passes realtime bytes straight through, and keeps 16 FIFO bytes
 free for realtime. This is the cause of "the first requested SysEx parameter is
 often missed" in `behaviour_beatstep.h`, and of clock drift when sending SysEx.
+
+## Phase-locked changes (v10)
+
+- **Clock path in EXT SYNC:** the realtime handler `0x08002FF8` counts clocks
+  since Start in `0x200001BC` (−1 after `FA`; the first clock sets 0 and starts
+  the sequencer through `0x08002F70(0xFA)`, which zeroes TIM1). Every later clock
+  calls `0x080030B0`, which fires 25 TIM2 update events. TIM1 counts them as the
+  sequencer position (`0x40012C24`), wrapping at its ARR = period − 1
+  (`0x08003404` sets period `0x200001A4` and ARR). Ticks per step
+  (`0x0800B6F0`): 600, 300, 150, 75 for 1/4 … 1/32, so every step boundary falls
+  on a clock (24, 12, 6, 3 clocks).
+- **Step task** `0x0800323C` reads TIM1, fires a step-on (event 1) whenever
+  position ÷ ticks-per-step differs from `0x200001C8`, and a wrap (event 0)
+  when the position goes backwards. So setting position *n* × tps and the
+  current step to *n* − 1 triggers step *n* on the next pass, as the v6 jump
+  does.
+- **Pending change:** the step size and length setters set `0x2000020C`.
+  `restart_task_hook` leaves it for `rt_hook` while clocked externally. On each
+  clock `rt_hook` checks the timing (`change_due`): "end of step" and "end of
+  pattern" look at TIM1 + 25 against the current tps / period; beat, bar and
+  phrases at clocks since phrase zero. Once that boundary is seen it's latched
+  (`armed`); phase lock then also waits for the new rate's step boundary.
+  `apply_change` forwards and counts the clock itself, sets tps and period, and
+  either does the v5 restart or a v6-style jump to the computed step.
+- **Phrase zero** (`bar_ref`) is reset to 0 by `FA` and set to the next clock's
+  count by CC 75.
+- **Direction lookup with a queued shorter length:** the firmware's reverse is
+  `len − 1 − slot` with the *new* length (`0x2000137C`), while the slot still
+  counts the old period. `dir_map_hook` wraps the slot to the new length first.
 
 ## Rotate and window (v9)
 
@@ -250,10 +280,11 @@ Replay the `52`/`53` messages to restore a pattern live. Be careful replaying th
 - `0x0800C282` → `bl sysex_recall_hook` (v6)
 - `0x0800B7F2` → `bl restart_task_hook` (v5); `0x0800C484` → `bl rt_hook` (v5);
   `0x0800B7E4` → `bl boot_hook` (v4)
-- `0x0800CA60–0x0800D5C9` (v9): new code, now reaching into the last page
+- `0x0800CA60–0x0800D7F7` (v10): new code, reaching into the last page
   (`0x0800D400`), which also holds the image checksum. The repacker writes that
-  page whole; the linker script asserts the code stays below `0x0800D7FE`. About
-  560 bytes are left. (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
+  page whole; the linker script asserts the code stays below `0x0800D7FE`. Only
+  6 bytes are left. Compiling with `-Oz` instead of `-Os` saves about 180 bytes
+  (all patch code would be regenerated, so it would need retesting). (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
 - RAM `0x20004000–0x20004483`: patch state, above the firmware's stack top
   `0x20001DB8`, which is unused on the 20 KB part
 - v2 replaces the stock file's last frame with five frames that use only the

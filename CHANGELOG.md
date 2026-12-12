@@ -1,5 +1,30 @@
 # Changelog
 
+## v10: step size and length changes stay in phase (2026-12-12)
+- **Change mode** (SHIFT+CHAN+knob 6, CC 73 in/out), for step size and length
+  changes while clocked externally:
+  - 0 restart: step 1 on the change (v5 behaviour);
+  - 1 **phase lock** (default): the pattern continues where it would be had it
+    always run at the new setting since phrase zero (Start or bar sync);
+  - 2 keep step: the next step starts on the change, at the new rate.
+- **Change timing** (SHIFT+CHAN+knob 7, CC 74 in/out): 0 end of the current step
+  (default), 1 beat, 2 bar, 3 end of pattern, 4 = 4 bars, 5 = 8 bars. Phase lock
+  also waits for a step boundary of the new rate.
+- **Bar sync** (CC 75 in): the next clock is the first beat of a bar and of the
+  4- and 8-bar phrases. In phase lock the pattern is lined up on it.
+- **Change pending** (CC 76 out): 127 while a change waits, 0 when applied.
+- While a shorter length is queued, the old timing plays the new length's steps,
+  so reverse can't go below step 1.
+- Internal sync and stopped: unchanged (changes apply at once).
+- The knobs stop at the ends; mode and timing go back to the defaults at
+  power-on.
+- CC 117 replies 10. Full state on enable is 53 values (+ CC 69 once a step has
+  sounded).
+- The patch area is now full: code ends at `0x0800D7F7`, 6 bytes short of the
+  image checksum.
+- README rewritten: features, panel controls and a table of every CC.
+- Status: built and PC-tested, not yet tested on hardware.
+
 ## v9: rotate and window the pattern (2026-12-11)
 - **Rotate:** shifts the stored steps (note and on/off) round inside the
   playing window, wrapping, without touching the playback position.

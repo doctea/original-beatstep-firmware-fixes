@@ -33,6 +33,10 @@ So the clock and the position can't drift apart. What *can* go wrong is the
 
 ## A. Always land back in sync: "phase lock"
 
+*Built in v10 for length and step size changes, with a choice of when they
+apply and a bar-sync CC (the "snap"). Alternating and repeatable random are
+still ideas.*
+
 One idea covers most of the out-of-sync cases. Work out the pattern's position
 from the **song position** (clocks since Start), instead of carrying it forward
 from the last change.

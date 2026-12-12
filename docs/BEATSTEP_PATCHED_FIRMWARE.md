@@ -2,7 +2,7 @@
 
 Background for working on `behaviour_beatstep.h/.cpp` against the patched
 Arturia BeatStep (original model) firmware. The firmware side is finished and
-installed (v4 flashed and working; v5–v9 built); this note covers what the host can rely on.
+installed (v4 flashed and working; v5–v10 built); this note covers what the host can rely on.
 
 ## What was wrong with stock firmware 1.2.0.3
 
@@ -34,7 +34,8 @@ every patched build (v1–v4), and SysEx still works exactly as before.
 | v6 | + playhead / memory / transport / sync reporting, playhead jump | 6 |
 | v7 | + EXT SYNC LED stays on after the power-on LED animation | 7 |
 | v8 | + reports the step that actually sounds (CC 69) | 8 |
-| **v9 (latest)** | + rotate (knob 4, CC 70/71) and window start (knob 5, CC 72) | 9 |
+| v9 | + rotate (knob 4, CC 70/71) and window start (knob 5, CC 72) | 9 |
+| **v10 (latest)** | + phase-locked, quantised step size / length changes (knobs 6/7, CC 73–76) | 10 |
 
 ## Channel-16 protocol (v3/v4)
 
@@ -53,7 +54,10 @@ side effects. Notes on ch16 and everything on other channels behave as stock.
 | CC 70 = n | (v9) rotate to n steps from home (0..length−1, wraps); not echoed | — |
 | CC 71 = v | (v9) rotate relative: 1–63 right by v, 65–127 left by 128−v | — |
 | CC 72 = n | (v9) window start step 0–15 | — |
-| CC 117 (any) | version query → replies CC 117 = build number (3–9) | — |
+| CC 73 = n | (v10) change mode: 0 restart, 1 phase lock, 2 keep step | — |
+| CC 74 = n | (v10) change timing: 0 end of step, 1 beat, 2 bar, 3 end of pattern, 4 = 4 bars, 5 = 8 bars | — |
+| CC 75 (any) | (v10) bar sync: the next clock is the first beat of a bar | — |
+| CC 117 (any) | version query → replies CC 117 = build number (3–10) | — |
 | CC 118 ≥64 / <64 | change notifications on / off | — |
 | CC 119 (any) | bulk SysEx dump (below) | — |
 | PC 0–15 | recall memory 1–16 (v6: also updates the device's "current memory", as a panel recall does) | `05 01`…`05 10` |
@@ -65,8 +69,8 @@ Playhead jump details (v6):
 - In internal sync it happens immediately. When stopped it's ignored.
 - The currently sounding note gets its note-off first. On an odd step with swing
   > 50%, the step still sounds after its swing delay.
-- If a step-size/length restart is pending on the same clock, the restart
-  happens first, then the jump.
+- If a step-size/length change applies on the same clock, the change happens
+  first, then the jump.
 
 Sequencer params (p → CC), as firmware 1.2.0.3 actually handles them:
 
@@ -85,8 +89,9 @@ Sequencer params (p → CC), as firmware 1.2.0.3 actually handles them:
 | 10/11 | 62/63 | two halves of a packed setting (<0x40) |
 | 12 | 64 | channel-type setting (0–15 or 0x41) |
 
-Out-of-range values are ignored by the firmware, as with SysEx. Changing
-length / step size / direction restarts the pattern (stock firmware behaviour).
+Out-of-range values are ignored by the firmware, as with SysEx. Length and
+step size changes follow the change mode and timing (v10, below). Direction
+changes apply at once and don't restart.
 
 ### BeatStep → host
 
@@ -99,6 +104,9 @@ length / step size / direction restarts the pattern (stock firmware behaviour).
   | 65 | playhead: current step 0–15 (time slot in the pattern; in reverse/random modes this is not the step number that sounds). Only while playing. |
   | 70 | (v9) rotation from home, 0..length−1 |
   | 72 | (v9) window start step, 0–15 |
+  | 73 | (v10) change mode, 0–2 |
+  | 74 | (v10) change timing, 0–5 |
+  | 76 | (v10) change pending: 127 while a step size / length change waits, 0 when applied (EXT SYNC only) |
   | 69 | (v8) the step that actually sounds, 0–15, after direction is applied. Sent straight after every CC 65 while playing, even if it's the same step as last time. Not sent until the first step has sounded. |
   | 66 | loaded memory 1–16 (as last recalled/stored via panel, ch16 PC or SysEx `05`/`06`; 1 after power-up) |
   | 67 | transport: 127 playing, 0 stopped |
@@ -119,7 +127,7 @@ length / step size / direction restarts the pattern (stock firmware behaviour).
   Same CC numbers as the table above; step on/off reported as 0/127.
   - Values the host sets via ch16 are **not echoed**, unless the firmware
     rejected or clamped them, in which case the real value is sent.
-  - The full state is 50 CCs (v9; 48 in v6–v8), plus CC 69 once a step has sounded.
+  - The full state is 53 CCs (v10; 50 in v9, 48 in v6–v8), plus CC 69 once a step has sounded.
   - Rate-limited: ≤8 CCs per firmware main-loop pass, and only while its
     256-byte USB TX ring is below 192 bytes. A memory recall's 32+ changes
     arrive over a few ms.
@@ -155,11 +163,47 @@ How it behaves:
 - **CC 69** (sounding step) includes the window offset. **CC 65** (playhead)
   doesn't; it's still the time position, 0..length−1.
 
+### Step size and length changes (v10)
+
+Applies in EXT SYNC while running. In internal sync, or when stopped, changes
+apply at once as stock.
+
+**Change mode** (CC 73, SHIFT+CHAN+knob 6):
+- 0 **restart**: step 1 starts on the clock the change applies (v5).
+- 1 **phase lock** (default): the step is worked out from the clock count since
+  phrase zero: step = (clocks ÷ clocks per step) mod length. The pattern is where
+  it would be had it always run at the new setting.
+- 2 **keep step**: the step after the current one starts on the change, at the
+  new rate.
+
+**Change timing** (CC 74, SHIFT+CHAN+knob 7): 0 end of the current step
+(default), 1 beat (24 clocks), 2 bar (96), 3 end of pattern, 4 = 4 bars (384),
+5 = 8 bars (768). Beats and bars count from phrase zero. Phase lock then also
+waits for a step boundary of the new rate (on the same grid), so 1/16 → 1/4 can
+wait up to a beat.
+
+**Phrase zero** is the first clock after MIDI Start, or the clock after a **bar
+sync** (CC 75). Send CC 75 just before a downbeat, like the playhead jump, for
+example after the handshake if the BeatStep joined mid-song. In phase lock it
+also lines the pattern up: step = 0 on that clock.
+
+Details:
+- When a change applies, the sounding note gets its note-off and the new step
+  triggers on that clock, as with the playhead jump.
+- **CC 76** reports a queued change (127) and its end (0), so the host can show
+  "queued". There's no need to hold changes back on the host any more.
+- While a shorter length is queued, the old timing plays the new length's steps
+  (so reverse never goes below step 1).
+- Mode and timing aren't stored; they're back to phase lock / end of step after
+  power-on. Set them after the handshake if you want something else.
+- Panel knobs 6 and 7 stop at the ends and show nothing on the BeatStep; the
+  host sees changes as CC 73/74.
+
 ### Things not covered (yet)
 
 - Pad/knob mappings (SysEx groups 1–6) are **not** reported or dumped. Playhead,
   memory, transport and sync are reported (v6) but not part of the dump.
-- Don't map BeatStep pads/knobs to ch16 with CC 20–72 or 117–119; the host
+- Don't map BeatStep pads/knobs to ch16 with CC 20–76 or 117–119; the host
   couldn't tell them from state reports.
 
 ## Gotchas still true with patched firmware
@@ -178,7 +222,9 @@ How it behaves:
 - **RX FIFO on the BeatStep is 128 bytes.** The patched receive path keeps 16
   bytes reserved for clock and drops a whole SysEx rather than truncating it, so
   very large SysEx bursts can still lose SysEx (not clock). Pace bursts.
-- **Pattern restarts (v5):** changing step size or pattern length restarts the
+- **Pattern restarts (v5; v10 changes this):** from v10 the default is phase
+  lock, not restart: see "Step size and length changes (v10)". What follows is
+  the restart mode (CC 73 = 0). Changing step size or pattern length restarts the
   pattern (firmware design). In EXT SYNC while running (host has sent Start),
   v5 performs that restart **on the next MIDI clock**, exactly like the first
   clock after a MIDI Start, so step 1 plays on that clock. Applies whatever sent
@@ -245,7 +291,7 @@ Not done in the host yet:
 ## Firmware internals (only if needed)
 
 App image at `0x08002000`, STM32F103 (64 KB flash, 20 KB RAM). Patch code at
-`0x0800CA60`–`0x0800D5C9` (v9); patch RAM `0x20004000`–`0x2000443B` (above the
+`0x0800CA60`–`0x0800D7F7` (v10); patch RAM `0x20004000`–`0x20004483` (above the
 firmware's stack top `0x20001DB8`). Hooks: `0x0800A640` (USB unpacker →
 `unpack2`), `0x0800B816` (main loop parser call → `loop_hook`, which handles the
 ch16 queue / dump / notifications and then tail-calls the original parser
