@@ -184,9 +184,9 @@ waits for a step boundary of the new rate (on the same grid), so 1/16 → 1/4 ca
 wait up to a beat.
 
 **Phrase zero** is the first clock after MIDI Start, or the clock after a **bar
-sync** (CC 75). Send CC 75 just before a downbeat, like the playhead jump, for
-example after the handshake if the BeatStep joined mid-song. In phase lock it
-also lines the pattern up: step = 0 on that clock. (v11: a bar sync between a Start and its first clock changes
+sync** (CC 75). The BeatStep only plays after a Start, so the Start is normally
+all it needs. To move the downbeat, send CC 75 just before it, like the playhead
+jump. In phase lock it also lines the pattern up: step = 0 on that clock. (v11: a bar sync between a Start and its first clock changes
 nothing, since that clock is phrase zero already. v10 realigned it a clock late.)
 
 Details:

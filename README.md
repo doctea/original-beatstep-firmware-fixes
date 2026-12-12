@@ -61,9 +61,10 @@ BeatStep is clocked externally, you choose how and when the change happens:
   - With phase lock the pattern is in phase whichever you pick; this only
     decides when you hear the change. It also waits for a step boundary of the
     new rate, so slowing down (say 1/16 → 1/4) can wait up to a beat.
-- **Bar sync:** the "bar" counts from the host's Start. If the BeatStep joins
-  mid-song, the host can send a bar-sync CC just before a downbeat. In phase lock
-  this also lines the pattern up straight away.
+- **Bar sync:** the "bar" counts from the host's Start. The BeatStep only plays
+  after a Start, so that's normally all it needs. A host that wants a different
+  downbeat can send a bar-sync CC just before it. In phase lock this also lines
+  the pattern up straight away.
 - A queued change is reported, so the host can show it's waiting.
 - In internal sync (or when stopped) changes apply straight away, as stock.
 - The two settings aren't saved; they go back to the defaults at power-on. A host
