@@ -2,7 +2,7 @@
 
 Background for working on `behaviour_beatstep.h/.cpp` against the patched
 Arturia BeatStep (original model) firmware. The firmware side is finished and
-installed (v4 flashed and working; v5–v10 built); this note covers what the host can rely on.
+installed (v4 flashed and working; v5–v11 built); this note covers what the host can rely on.
 
 ## What was wrong with stock firmware 1.2.0.3
 
@@ -35,7 +35,8 @@ every patched build (v1–v4), and SysEx still works exactly as before.
 | v7 | + EXT SYNC LED stays on after the power-on LED animation | 7 |
 | v8 | + reports the step that actually sounds (CC 69) | 8 |
 | v9 | + rotate (knob 4, CC 70/71) and window start (knob 5, CC 72) | 9 |
-| **v10 (latest)** | + phase-locked, quantised step size / length changes (knobs 6/7, CC 73–76) | 10 |
+| v10 | + phase-locked, quantised step size / length changes (knobs 6/7, CC 73–76) | 10 |
+| **v11 (latest)** | + no power-on LED animation, flash space freed, bar sync straight after Start fixed | 11 |
 
 ## Channel-16 protocol (v3/v4)
 
@@ -57,7 +58,7 @@ side effects. Notes on ch16 and everything on other channels behave as stock.
 | CC 73 = n | (v10) change mode: 0 restart, 1 phase lock, 2 keep step | — |
 | CC 74 = n | (v10) change timing: 0 end of step, 1 beat, 2 bar, 3 end of pattern, 4 = 4 bars, 5 = 8 bars | — |
 | CC 75 (any) | (v10) bar sync: the next clock is the first beat of a bar | — |
-| CC 117 (any) | version query → replies CC 117 = build number (3–10) | — |
+| CC 117 (any) | version query → replies CC 117 = build number (3–11) | — |
 | CC 118 ≥64 / <64 | change notifications on / off | — |
 | CC 119 (any) | bulk SysEx dump (below) | — |
 | PC 0–15 | recall memory 1–16 (v6: also updates the device's "current memory", as a panel recall does) | `05 01`…`05 10` |
@@ -185,7 +186,8 @@ wait up to a beat.
 **Phrase zero** is the first clock after MIDI Start, or the clock after a **bar
 sync** (CC 75). Send CC 75 just before a downbeat, like the playhead jump, for
 example after the handshake if the BeatStep joined mid-song. In phase lock it
-also lines the pattern up: step = 0 on that clock.
+also lines the pattern up: step = 0 on that clock. (v11: a bar sync between a Start and its first clock changes
+nothing, since that clock is phrase zero already. v10 realigned it a clock late.)
 
 Details:
 - When a change applies, the sounding note gets its note-off and the new step
@@ -236,6 +238,8 @@ Details:
   don't restart. In internal sync, or when stopped, stock behaviour applies.
 - **EXT SYNC at power-up (v4):** the BeatStep won't play from its own tempo
   until the host sends clock (or the user presses Ext Sync to go internal).
+- **No power-on animation (v11):** the panel works straight away. (USB and MIDI
+  always worked during the animation.)
 
 ## Host changes already made (patch `usb_midi_clocker-beatstep-patched-fw.patch`)
 
@@ -291,7 +295,7 @@ Not done in the host yet:
 ## Firmware internals (only if needed)
 
 App image at `0x08002000`, STM32F103 (64 KB flash, 20 KB RAM). Patch code at
-`0x0800CA60`–`0x0800D7F7` (v10); patch RAM `0x20004000`–`0x20004483` (above the
+`0x0800CA60`–`0x0800D4FF`, `0x080088F4`–`0x08008AA7` and `0x0800A644`–`0x0800A799` (v11); patch RAM `0x20004000`–`0x20004483` (above the
 firmware's stack top `0x20001DB8`). Hooks: `0x0800A640` (USB unpacker →
 `unpack2`), `0x0800B816` (main loop parser call → `loop_hook`, which handles the
 ch16 queue / dump / notifications and then tail-calls the original parser

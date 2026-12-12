@@ -17,6 +17,14 @@
  *     Channel-16 CC/PC are taken out of the normal MIDI stream in the USB
  *     interrupt, queued, and executed from the main loop through the same
  *     internal routines the SysEx handler uses.
+ * 11. (v11) No power-on LED animation: the panel works straight away. Its code
+ *     (0x080088F4) and the replaced USB unpacker's (0x0800A644) are reused for
+ *     patch code. A bar sync (CC 75) between a Start and its first clock no
+ *     longer realigns a clock late.
+ * 10. (v10) Step size / length changes in EXT SYNC: change mode (SHIFT+CHAN+
+ *     knob 6, CC 73: restart / phase lock / keep step), change timing (knob 7,
+ *     CC 74: end of step / beat / bar / end of pattern / 4 bars / 8 bars), bar
+ *     sync (CC 75), change pending report (CC 76).
  *  9. (v9) Rotate and window the pattern:
  *       rotate: SHIFT+CHAN+knob 4 (clockwise = right, wraps forever), CC 70
  *               absolute (0..length-1 from home, reported), CC 71 relative
@@ -80,7 +88,7 @@ extern uint16_t t_txcount; extern uint32_t t_ms[16];
 #define SX_SKIP   0xFFu
 #define MAGIC_SX  0x53583031u
 #define MAGIC_CQ  0x43513031u
-#define MAGIC_MS  0x4D533130u
+#define MAGIC_MS  0x4D533131u
 #define CQ_N      128
 #define CTRL_CH   15                 /* MIDI channel 16 */
 
@@ -118,7 +126,7 @@ struct cq { uint32_t magic; uint32_t head; uint32_t tail; uint8_t e[CQ_N][4]; };
 #define Q_MAX     5
 #define CC_PLAY   65
 #define NO_REPORT 0xFFu
-#define PATCH_VERSION 10
+#define PATCH_VERSION 11
 #define TX_LIMIT  192                /* keep 64 bytes of TX ring for the BeatStep's own output */
 struct ms { uint32_t magic; uint32_t dump_phase; uint32_t notify; uint32_t pending_ver;
             int32_t jump_pending; int32_t sound_step;
@@ -468,7 +476,9 @@ static void do_ctrl(uint8_t st, uint8_t a, uint8_t v, struct ms *ms)
     if (a == CC_BAR) {                            /* the next clock is the first beat of a bar */
         ms->bar_ref = RT_COUNT + 1;
         ms->armed = 0;
-        if (ms->mode == MODE_PHASE) ms->resync = 1;
+        /* straight after a Start (no clock yet) the next clock is phrase zero
+           anyway, and the sequencer only starts on it: nothing to realign */
+        if (ms->mode == MODE_PHASE && RT_COUNT >= 0) ms->resync = 1;
         return;
     }
     if (a == CC_PLAY) {                           /* playhead jump */
@@ -499,18 +509,10 @@ static void do_ctrl(uint8_t st, uint8_t a, uint8_t v, struct ms *ms)
     }
 }
 
-#ifndef HOST_TEST
-void boot_led_service(void);
-#endif
-
 static __attribute__((noinline)) void hook_work(void)
 {
     struct ms *ms = MS;
     volatile struct cq *q = CQ;
-
-#ifndef HOST_TEST
-    boot_led_service();
-#endif
 
     if (ms->magic != MAGIC_MS) {
         ms->dump_phase = 0; ms->notify = 0; ms->pending_ver = 0; ms->jump_pending = -1;
@@ -564,30 +566,35 @@ extern int  fw_led_for_button(uint32_t button);     /* 0x08006C68 */
 extern void fw_led_set(int led, int a, int on);     /* 0x08006DD8 */
 #define EXT_SYNC_BUTTON_ID (*(volatile uint8_t *)0x20000B58u)   /* button table 0x20000B48 + 0x10 */
 
-/* power-on LED animation (task 0x080088F4): SysTick counts ANIM_COUNT down;
-   the task copies it to ANIM_SEEN and, when it reaches 0, blanks all LEDs */
+extern void fw_leds_clear(int arg);                 /* 0x0800255C: all LEDs off (arg 0) */
+/* power-on LED animation (task 0x080088F4, called from the main loop at
+   0x0800B7F6): SysTick counts ANIM_COUNT down from about 2.7 s; while it's
+   non-zero the panel scan and LED tasks are skipped. At 0 the animation clears
+   the LEDs and sets the LED of button 0x5A. v11 skips it: the count is zeroed
+   here and the main loop calls boot_led_service() in its place. */
 #define ANIM_COUNT       (*(volatile uint16_t *)0x20000002u)
-#define ANIM_SEEN        (*(volatile uint16_t *)0x2000010Au)
 #define BOOT_LED_PENDING (*(volatile uint32_t *)0x20004480u)
 #define BOOT_LED_MAGIC   0xE5C1ED07u
+#define ANIM_END_BUTTON  0x5A
 
 void boot_hook(void)
 {
     fw_init_last();
-    BOOT_LED_PENDING = 0;
-    if (fw_sync_get() == 1) {           /* same as the Ext Sync button handler at 0x080028EA ... */
+    ANIM_COUNT = 0;                     /* no animation: panel tasks run from the first pass */
+    if (fw_sync_get() == 1)             /* same as the Ext Sync button handler at 0x080028EA */
         fw_sync_set(2);
-        BOOT_LED_PENDING = BOOT_LED_MAGIC;  /* ... but its LED waits for the animation to finish */
-    }
+    BOOT_LED_PENDING = BOOT_LED_MAGIC;
 }
 
-/* called every main-loop pass; lights the EXT SYNC LED once the animation is over */
+/* replaces the main loop's call to the animation task (0x0800B7F6): on the
+   first pass, end the way the animation did, then light EXT SYNC (v7) */
 void boot_led_service(void)
 {
     if (BOOT_LED_PENDING != BOOT_LED_MAGIC) return;
-    if (ANIM_COUNT != 0 || ANIM_SEEN != 0) return;
     BOOT_LED_PENDING = 0;
-    if (fw_sync_get() == 2)             /* unless the user switched back to internal meanwhile */
+    fw_leds_clear(0);
+    fw_led_set(fw_led_for_button(ANIM_END_BUTTON), 0, 1);
+    if (fw_sync_get() == 2)             /* EXT SYNC: its LED */
         fw_led_set(fw_led_for_button(EXT_SYNC_BUTTON_ID), 2, 1);
 }
 #endif
@@ -768,6 +775,10 @@ __attribute__((naked, section(".hook7"))) void hook_5c98(void)
 __attribute__((naked, section(".hook8"))) void hook_b546(void)
 {
     __asm volatile("bl recall_hook");
+}
+__attribute__((naked, section(".hook9"))) void hook_b7f6(void)
+{
+    __asm volatile("bl boot_led_service");
 }
 __attribute__((naked, section(".hook6"))) void hook_bc88(void)
 {

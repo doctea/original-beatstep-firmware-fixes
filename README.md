@@ -11,7 +11,7 @@ features for live use and for a host to control it. Built for
 [usb_midi_clocker / Nexus6](https://github.com/doctea/usb_midi_clocker), but
 any host that speaks MIDI can use them.
 
-**Status:** v1 and v4 have been flashed and are running on hardware. v5–v10 are
+**Status:** v1 and v4 have been flashed and are running on hardware. v5–v11 are
 built and PC-tested, not yet tested on hardware.
 
 SysEx and Arturia's MIDI Control Center keep working as before. The repo holds
@@ -34,7 +34,11 @@ The stock firmware loses MIDI clocks when SysEx (or Program Change, or several
 messages at once) arrives over USB. The patch fixes the receive code, so clock
 is never lost, whatever else the host sends.
 
-### Starts in EXT SYNC
+### Ready straight away, in EXT SYNC
+
+The power-on LED animation is gone (v11), so the pads and knobs work as soon as
+it's powered. It only ever blocked the panel for about 2.7 seconds; MIDI and
+clock worked during it anyway.
 
 At power-on the BeatStep waits for external clock (the EXT SYNC LED is lit).
 Press EXT SYNC to use its own tempo, as usual.
@@ -155,7 +159,7 @@ channel 16, and everything on other channels, work as stock.
 | 75 | in | any | bar sync: the next clock is the first beat of a bar (and of the 4- and 8-bar phrases). Phase lock also lines the pattern up on it | v10 |
 | 76 | out | 0 none, 127 waiting | a step size / length change is queued | v10 |
 | 117 | in | any | version query | v3 |
-| 117 | out | 3–10 | version answer | v3 |
+| 117 | out | 3–11 | version answer | v3 |
 | 118 | in | ≥64 on, <64 off | reports on (sends the whole state first) or off | v3 |
 | 119 | in | any | bulk SysEx dump (below) | v2 |
 | PC 0–15 | in | | recall memory 1–16 | v2 |
@@ -214,6 +218,7 @@ Each version includes everything before it.
 | v8 | reports the step that actually sounds | 8 |
 | v9 | rotate (SHIFT+CHAN+knob 4, CC 70/71) and window start (knob 5, CC 72) | 9 |
 | v10 | phase-locked, quantised step size / length changes (knobs 6/7, CC 73–76) | 10 |
+| v11 | no power-on LED animation; ~830 bytes of flash freed for future features; bar sync straight after Start fixed | 11 |
 
 Details in [CHANGELOG.md](CHANGELOG.md).
 
@@ -232,17 +237,18 @@ the bootloader is never touched.
 Needs clang, ld.lld, llvm-objcopy, llvm-readelf (LLVM 15+) and python3. The
 repacker refuses anything that isn't exactly stock 1.2.0.3, and checks that the
 output decodes back to the intended image. The build is deterministic: the
-current source (v10) gives a file with sha256
-`3d4b3de3578651211af60b943d2169e4a9d2af02d18ed56be8f4cc61297c9b41`.
+current source (v11) gives a file with sha256
+`78df43b63a85f83c4b6cabcb4e3bdd18fc3f3cb9bdf2d2be940289bc688d3745`.
 
-The patch area is now full (6 bytes left). Building with `-Oz` instead of `-Os`
-would free about 180 bytes for future features.
+About 830 bytes of flash are free for future features (v11 reuses the code of
+the power-on animation and of the USB receive routine the patch replaced).
+Building with `-Oz` instead of `-Os` would free about 180 more.
 
 ## Layout
 
 ```
 src/          bs_patch.c (current patch), bs_patch.ld (addresses/hooks),
-              repack.py / repack2.py (.led decoder + repacker), history/ (v1–v9 sources)
+              repack.py / repack2.py (.led decoder + repacker), history/ (v1–v10 sources)
 test/         PC-side tests: models of the original vs patched behaviour
 docs/         BEATSTEP_PATCHED_FIRMWARE.md: protocol + host notes (start here for host work)
               IDEAS.md: what the firmware could do next

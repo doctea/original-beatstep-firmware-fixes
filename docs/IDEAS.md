@@ -136,8 +136,7 @@ separate CCs (end then sets the length)?
 
 ## C. What it costs
 
-- v9 moved into the last flash page (the repacker now writes it whole with the
-  checksum). About 560 bytes are left there.
+- v11 reuses two stretches of dead firmware code. About 830 bytes are free.
   Beyond that there's free flash after the BeatStep's settings area, which
   needs a closer look first.
 - RAM is no problem: there's about 12 KB unused.

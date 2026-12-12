@@ -1,5 +1,26 @@
 # Changelog
 
+## v11: no power-on animation; flash space freed (2026-12-12)
+- **No power-on LED animation.** It was a main-loop task that ran for about
+  2.7 s and blocked the panel scan and LED tasks meanwhile (MIDI, clock and the
+  sequencer ran anyway). `boot_hook` zeroes its countdown, and the main loop's
+  call to it (`0x0800B7F6`) now calls `boot_led_service`. On the first pass that
+  does what the animation did at its end (all LEDs off, LED of button `0x5A`),
+  then lights EXT SYNC.
+- **Flash freed.** Patch code now also lives in two stretches of dead firmware
+  code: the animation task (`0x080088F4`–`0x08008ABF`, 460 bytes) and the stock
+  USB unpacker after its trampoline (`0x0800A644`–`0x0800A7BF`, 380 bytes).
+  Nothing else calls into either. The linker script and repacker check that
+  the code stays inside them. Main patch code now ends at `0x0800D4FF`: about
+  830 bytes free in all.
+- **Bar sync (CC 75) straight after a Start** (before its first clock) no longer
+  realigns the pattern a clock late. The Start already makes that clock phrase
+  zero.
+- `repack2.py` no longer writes a debug copy of the image to a fixed path (it
+  failed on other machines after writing the `.led`).
+- CC 117 replies 11.
+- Status: built and PC-tested, not yet tested on hardware.
+
 ## v10: step size and length changes stay in phase (2026-12-12)
 - **Change mode** (SHIFT+CHAN+knob 6, CC 73 in/out), for step size and length
   changes while clocked externally:

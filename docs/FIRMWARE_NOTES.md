@@ -17,8 +17,9 @@ Builds (not distributed in this repo; produce them with `../build.sh`):
 | `BeatStep_1_2_0_3_v8.led` | v8: + sounding-step report, CC 69 (CC 117 → 8) |
 | `BeatStep_1_2_0_3_v9.led` | v9: + rotate (knob 4, CC 70/71) and window start (knob 5, CC 72) (CC 117 → 9) |
 | `BeatStep_1_2_0_3_v10.led` | v10: + phase-locked, quantised step size / length changes (knobs 6/7, CC 73–76) (CC 117 → 10) |
+| `BeatStep_1_2_0_3_v11.led` | v11: + no power-on animation, code in reclaimed dead firmware code, bar sync after Start fixed (CC 117 → 11) |
 
-v1 and v4 have been flashed and run on hardware; v5–v10 are PC-tested only. Each build is a superset of the
+v1 and v4 have been flashed and run on hardware; v5–v11 are PC-tested only. Each build is a superset of the
 previous one. Sources for earlier builds are in `../src/history/`.
 
 ## 1. USB-MIDI receive fix (v1 and v2)
@@ -163,7 +164,18 @@ Result: in EXT SYNC while running, every length/step-size restart starts exactly
 on a clock with step 1 sounding, whatever sent the change. Internal sync and the
 stopped state are unchanged.
 
-## EXT SYNC at power-up (v4, LED fix v7)
+## EXT SYNC at power-up (v4, LED fix v7, no animation v11)
+
+v11: the animation is skipped. It only drew LEDs, but while its countdown
+(`0x20000002`, decremented every 10th SysTick, starting about 2.7 s worth) was
+non-zero, these main-loop tasks returned straight away: `0x080068D4`,
+`0x08006A08`, `0x08007920`, `0x080085BC`, `0x08009260` (panel scan and LED
+updates), and partly `0x08002D54` / `0x08002E44`. USB, the MIDI parser and the
+sequencer were never gated. `boot_hook` sets the countdown to 0, and the main
+loop's call to the animation (`0x0800B7F6`) now calls `boot_led_service`,
+which on its first pass does the animation's ending (`0x0800255C(0)`, then
+LED of button `0x5A` with `(0, 1)`) and lights EXT SYNC. The animation's code is
+then dead and reused (see Patch area).
 
 v7: the power-on LED animation is a main-loop task (`0x080088F4`). SysTick
 counts `0x20000002` down; the task acts whenever it differs from its last-seen
@@ -279,12 +291,24 @@ Replay the `52`/`53` messages to restore a pattern live. Be careful replaying th
 - `0x0800BC88` → `bl dir_map_hook` (v8)
 - `0x0800C282` → `bl sysex_recall_hook` (v6)
 - `0x0800B7F2` → `bl restart_task_hook` (v5); `0x0800C484` → `bl rt_hook` (v5);
-  `0x0800B7E4` → `bl boot_hook` (v4)
-- `0x0800CA60–0x0800D7F7` (v10): new code, reaching into the last page
-  (`0x0800D400`), which also holds the image checksum. The repacker writes that
-  page whole; the linker script asserts the code stays below `0x0800D7FE`. Only
-  6 bytes are left. Compiling with `-Oz` instead of `-Os` saves about 180 bytes
-  (all patch code would be regenerated, so it would need retesting). (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
+  `0x0800B7E4` → `bl boot_hook` (v4); `0x0800B7F6` → `bl boot_led_service` (v11,
+  was the animation task)
+- `0x0800CA60–0x0800D4FF` (v11): main patch code. It may reach into the last
+  page (`0x0800D400`), which also holds the image checksum; the repacker then
+  writes that page whole, and the linker script asserts the code stays below
+  `0x0800D7FE`.
+- Reused dead firmware code (v11), each checked by the linker script and the
+  repacker:
+  - `0x080088F4–0x08008ABF` (460 bytes, was the power-on animation task):
+    `rotate_window`, `chan_knob_hook`, `do_jump` (436 bytes);
+  - `0x0800A644–0x0800A7BF` (380 bytes, the stock USB unpacker behind the
+    `unpack2` trampoline; its only callers, `0x08005100` and `0x08005136`, call
+    `0x0800A640`): `boot_hook`, `boot_led_service`, `g50`, `dir_map_hook`
+    (342 bytes).
+  - Nothing else branches into or points at either range.
+- Free: about 766 bytes in the main area plus 62 in the reused ones. Compiling
+  with `-Oz` instead of `-Os` would save about 180 more (all patch code would
+  be regenerated, so it would need retesting). (`src/bs_patch.c`, linked by `src/bs_patch.ld`)
 - RAM `0x20004000–0x20004483`: patch state, above the firmware's stack top
   `0x20001DB8`, which is unused on the 20 KB part
 - v2 replaces the stock file's last frame with five frames that use only the

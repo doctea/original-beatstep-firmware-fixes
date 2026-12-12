@@ -6,11 +6,16 @@ src, elf, out = sys.argv[1:4]
 raw=bytes.fromhex(open(src).read().strip()); fr=frames(raw)
 assert serialize(fr)==raw
 img=image_of(fr); new=bytearray(img)
-for sec in ('.hook7','.tramp','.hook2','.hook4','.hook','.hook8','.hook6','.hook5','.hook3','.text'):
+secs=['.hook7','.tramp','.hook2','.hook4','.hook','.hook8','.hook6','.hook5','.hook3','.hook9','.text2','.text3','.text']
+have=subprocess.check_output(['llvm-readelf','-S',elf]).decode()
+# the reused dead-code regions (v11): each must stay inside the code it replaces
+REUSED={'.text3':(0x080088F4,0x08008AC0),'.text2':(0x0800A644,0x0800A7C0)}
+for sec in [x for x in secs if ' '+x+' ' in have]:
     subprocess.check_call(['llvm-objcopy','-O','binary','--only-section='+sec,elf,'/tmp/sec.bin'])
     d=open('/tmp/sec.bin','rb').read()
     addr=int(subprocess.check_output(['llvm-readelf','-S',elf]).decode().split(sec+' ')[1].split()[1],16)
     assert 0x08002000<=addr and addr+len(d)<=0x0800D7FE, (sec,hex(addr))
+    if sec in REUSED: assert REUSED[sec][0]<=addr and addr+len(d)<=REUSED[sec][1], (sec,hex(addr),len(d))
     if sec=='.text': assert addr>=0x0800CA60 and addr+len(d)<=0x0800D7FE and all(b==0xFF for b in img[addr-BASE:addr-BASE+len(d)])
     new[addr-BASE:addr-BASE+len(d)]=d
     print(sec,hex(addr),len(d))
@@ -63,4 +68,3 @@ open(out,'w').write(data.hex().upper())
 diff=[i for i in range(len(img)) if img[i]!=new[i]]
 print('frames',len(allf),'max frame',max(len(f) for f in allf),'image cksum',hex(int.from_bytes(new[-2:],'little')))
 print('changed bytes',len(diff),'ranges:',sorted({hex(BASE+i & ~0xff) for i in diff}))
-open('/home/claude/fw/app_v2.bin','wb').write(new)

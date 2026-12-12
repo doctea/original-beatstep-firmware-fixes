@@ -100,6 +100,9 @@ for i in range(10): clock()
 p50[5]=1; rp.value=1
 c,lg=clocks_until_applied()
 check(c==63 and posset.value==300, 'after bar sync, phase counts from it: 1/8 lands at clock 63 = 12 after, step 2: c=%s pos=%s'%(c,posset.value))
+# v11: a bar sync between a Start and its first clock does nothing extra (the Start already did it)
+setup(); cc(73,1); cc(75,0); lg1=clock(); lg2=clock()
+check((10,0xF8,0) in lg1 and (10,0xF8,0) in lg2 and not any(e[0]==16 for e in lg1+lg2), 'bar sync straight after Start: no realign on the first clocks')
 # Start resets the reference
 setup(2,16); clock()
 for i in range(13): clock()

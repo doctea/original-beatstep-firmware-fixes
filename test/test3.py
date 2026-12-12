@@ -12,7 +12,7 @@ def run(n=1):
     return r
 m=New(); run()
 check(run(3)==[], 'notifications off by default')
-m.unpack(bytes([0x0B,0xBF,117,0])); check(run()==[(117,10)], 'version query -> CC117=10')
+m.unpack(bytes([0x0B,0xBF,117,0])); check(run()==[(117,11)], 'version query -> CC117=11')
 m.unpack(bytes([0x0B,0xBF,118,127])); full=run(10)
 check(len(full)==53 and len({c for c,v in full})==53, "enable sends full state once (53 CCs; no sounding step yet, %d)"%len(full))
 check(run(3)==[], 'then quiet while nothing changes')
