@@ -42,6 +42,7 @@ check(posset.value==900 and rtcnt.value==11 and (13,0xF8,2) in lg and not any(e[
       'ext: jump applied on the clock (pos 900), clock forwarded+counted, no stock pulses: %s'%lg)
 lib.rt_hook(0xF8); check(flog()==[(10,0xF8,0)], 'next clock goes to stock handler')
 # ext: restart + jump on same clock -> restart then jump
+m.unpack(bytes([0x0B,0xBF,73,0])); lib.loop_hook(); ctypes.c_uint16.in_dll(lib,'t_tim1cnt').value=125   # v10: restart mode, end of a step
 rp.value=1; m.unpack(bytes([0x0B,0xBF,65,2])); lib.loop_hook(); flog(); lib.rt_hook(0xF8); lg=flog()
 kinds=[e[0] for e in lg]
 check(kinds.index(12)<kinds.index(16) and lg[-1]==(16,300,0) and rp.value==0, 'restart then jump on one clock: %s'%lg)

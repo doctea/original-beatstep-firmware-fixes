@@ -1,5 +1,55 @@
 # Changelog
 
+## v10: step size and length changes stay in phase (2026-12-12)
+- **Change mode** (SHIFT+CHAN+knob 6, CC 73 in/out), for step size and length
+  changes while clocked externally:
+  - 0 restart: step 1 on the change (v5 behaviour);
+  - 1 **phase lock** (default): the pattern continues where it would be had it
+    always run at the new setting since phrase zero (Start or bar sync);
+  - 2 keep step: the next step starts on the change, at the new rate.
+- **Change timing** (SHIFT+CHAN+knob 7, CC 74 in/out): 0 end of the current step
+  (default), 1 beat, 2 bar, 3 end of pattern, 4 = 4 bars, 5 = 8 bars. Phase lock
+  also waits for a step boundary of the new rate.
+- **Bar sync** (CC 75 in): the next clock is the first beat of a bar and of the
+  4- and 8-bar phrases. In phase lock the pattern is lined up on it.
+- **Change pending** (CC 76 out): 127 while a change waits, 0 when applied.
+- While a shorter length is queued, the old timing plays the new length's steps,
+  so reverse can't go below step 1.
+- Internal sync and stopped: unchanged (changes apply at once).
+- The knobs stop at the ends; mode and timing go back to the defaults at
+  power-on.
+- CC 117 replies 10. Full state on enable is 53 values (+ CC 69 once a step has
+  sounded).
+- The patch area is now full: code ends at `0x0800D7F7`, 6 bytes short of the
+  image checksum.
+- README rewritten: features, panel controls and a table of every CC.
+- Status: built and PC-tested, not yet tested on hardware.
+
+## v9: rotate and window the pattern (2026-12-11)
+- **Rotate:** shifts the stored steps (note and on/off) round inside the
+  playing window, wrapping, without touching the playback position.
+  - SHIFT+CHAN+knob 4: clockwise = right, anti-clockwise = left, one step per
+    detent, no end stops.
+  - CC 70 (in/out): rotation from home, 0..length−1. Absolute, so ramps wrap
+    smoothly either way. Host-set values aren't echoed.
+  - CC 71 (in): relative, 1–63 = right by n, 65–127 = left by 128−n.
+  - Home (rotation 0) resets on memory recall (panel, ch16 PC, SysEx), on a
+    length change, and when the window start moves.
+  - The BeatStep's step LEDs are redrawn; changed steps are reported as usual.
+- **Window start:** playback runs from the start step for the pattern length,
+  wrapping past step 16 (start 14, length 4 = 14, 15, 16, 1). Applied in the
+  direction lookup, so it never restarts anything.
+  - SHIFT+CHAN+knob 5, wrapping both ways.
+  - CC 72 (in/out): 0–15. Not stored in memories; kept across recall.
+  - The sounding step (CC 69) includes the window offset.
+- New hooks: `0x08005C98` (SHIFT+CHAN knob dispatch → `chan_knob_hook`; knobs
+  1–3 and 6–16 go to the stock handler) and `0x0800B546` (panel recall →
+  `recall_hook`). The patch now also uses the last flash page; the repacker
+  writes that page whole (code + image checksum).
+- CC 117 replies 9. Full state on enable is 50 values (+ CC 69 once a step has
+  sounded).
+- Status: built and PC-tested, not yet tested on hardware.
+
 ## v8: report the sounding step (2026-12-11)
 - Notifications now also send CC 69: the step that actually sounds, 0–15,
   after the direction is applied (in reverse, alternating and random it differs
