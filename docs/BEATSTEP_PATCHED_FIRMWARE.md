@@ -17,7 +17,7 @@ in the app image) mishandled USB packets carrying several events:
 
 Hosts (Teensy USBHost_t36 and PCs alike) routinely pack several events per
 packet, so **SysEx traffic made clocks vanish and SysEx requests go missing**.
-That's why the old code has the "first requested sysex parameter is often missed"
+That's why the old Nexus6 code has the "first requested sysex parameter is often missed"
 sacrificial Transpose request, `wait_before_changing`, and paused request queues.
 **With patched firmware none of these workarounds are needed.** The fix is in
 every patched build (v1–v4), and SysEx still works exactly as before.
