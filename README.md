@@ -11,8 +11,7 @@ features for live use and for a host to control it. Built for
 [usb_midi_clocker / Nexus6](https://github.com/doctea/usb_midi_clocker), but
 any host that speaks MIDI can use them.
 
-**Status:** v1 and v4 have been flashed and are running on hardware. v5–v11 are
-built and PC-tested, not yet tested on hardware.
+**Status:** Built and tested on hardware.
 
 SysEx and Arturia's MIDI Control Center keep working as before. The repo holds
 no Arturia files: you build the patched firmware from Arturia's own update file
